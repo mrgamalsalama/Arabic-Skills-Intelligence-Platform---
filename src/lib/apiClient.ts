@@ -8,6 +8,10 @@ import type {
   OrgMemberDto,
   OrganizationOverviewDto,
   OrganizationSummaryDto,
+  SkillDetailDto,
+  SkillMasteryCriteria,
+  SkillSummaryDto,
+  SkillsDomainSummaryDto,
   SubjectDto,
 } from '../shared/types.ts';
 
@@ -147,4 +151,101 @@ export const apiClient = {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
+
+  // Phase 2: Central Arabic Skills Map APIs
+  getSkillsSummary: () =>
+    apiRequest<{ summary: SkillsDomainSummaryDto }>('/api/skills/summary'),
+
+  listSkills: (filters?: {
+    subject?: string;
+    grade?: number;
+    track?: string;
+    grammarTier?: string;
+    status?: string;
+    q?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.subject && filters.subject !== 'all') params.set('subject', filters.subject);
+    if (filters?.grade) params.set('grade', String(filters.grade));
+    if (filters?.track && filters.track !== 'all') params.set('track', filters.track);
+    if (filters?.grammarTier && filters.grammarTier !== 'all')
+      params.set('grammarTier', filters.grammarTier);
+    if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+    if (filters?.q?.trim()) params.set('q', filters.q.trim());
+    const qs = params.toString();
+    return apiRequest<{ skills: SkillSummaryDto[] }>(`/api/skills${qs ? `?${qs}` : ''}`);
+  },
+
+  getSkillDetail: (skillId: number) =>
+    apiRequest<{ skill: SkillDetailDto }>(`/api/skills/${skillId}`),
+
+  createSkill: (input: {
+    subjectCode: string;
+    skillCode: string;
+    title: string;
+    description: string;
+    learningObjectives: string[];
+    minGrade: number;
+    maxGrade: number;
+    cognitiveLevel: string;
+    difficultyLevels: number[];
+    masteryCriteria: SkillMasteryCriteria;
+    commonErrors: string[];
+    explanationContent?: string | null;
+    trackType: string;
+    grammarTier?: string | null;
+    publishStatus?: string;
+    prerequisiteSkillIds?: number[];
+  }) =>
+    apiRequest<{ skill: SkillDetailDto }>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateSkill: (
+    skillId: number,
+    input: {
+      title?: string;
+      description?: string;
+      learningObjectives?: string[];
+      minGrade?: number;
+      maxGrade?: number;
+      cognitiveLevel?: string;
+      difficultyLevels?: number[];
+      masteryCriteria?: SkillMasteryCriteria;
+      commonErrors?: string[];
+      explanationContent?: string | null;
+      trackType?: string;
+      grammarTier?: string | null;
+      bumpVersion?: boolean;
+    }
+  ) =>
+    apiRequest<{ skill: SkillDetailDto }>(`/api/skills/${skillId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  updateSkillStatus: (skillId: number, publishStatus: string) =>
+    apiRequest<{ skill: SkillDetailDto }>(`/api/skills/${skillId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ publishStatus }),
+    }),
+
+  addSkillPrerequisite: (
+    skillId: number,
+    prerequisiteSkillId: number,
+    strength: 'required' | 'recommended' = 'required'
+  ) =>
+    apiRequest<{ skill: SkillDetailDto }>(`/api/skills/${skillId}/prerequisites`, {
+      method: 'POST',
+      body: JSON.stringify({ prerequisiteSkillId, strength }),
+    }),
+
+  removeSkillPrerequisite: (skillId: number, prerequisiteSkillId: number) =>
+    apiRequest<{ skill: SkillDetailDto }>(
+      `/api/skills/${skillId}/prerequisites/${prerequisiteSkillId}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 };

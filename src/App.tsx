@@ -4,6 +4,7 @@ import { SignInScreen } from './components/auth/SignInScreen.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { InteractiveOnboardingGuide } from './components/onboarding/InteractiveOnboardingGuide.tsx';
 import { OverviewView, type NavSection } from './components/views/OverviewView.tsx';
+import { SkillsMapView } from './components/views/SkillsMapView.tsx';
 import { OrganizationsView } from './components/views/OrganizationsView.tsx';
 import { MembersView } from './components/views/MembersView.tsx';
 import { ClassroomsView } from './components/views/ClassroomsView.tsx';
@@ -14,6 +15,7 @@ function PlatformWorkspace() {
   const { firebaseUser, profile, activeOrgId, activeRole, loading, error, refreshSession } =
     useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
+  const [skillsSubjectFilter, setSkillsSubjectFilter] = useState<string>('all');
   const [manualOnboardingSignal, setManualOnboardingSignal] = useState(0);
 
   if (loading) {
@@ -64,8 +66,20 @@ function PlatformWorkspace() {
     setManualOnboardingSignal((n) => n + 1);
   };
 
+  const handleNavigate = (section: NavSection, subjectCode?: string) => {
+    if (section === 'skills' && subjectCode) {
+      setSkillsSubjectFilter(subjectCode);
+    } else if (section === 'skills') {
+      setSkillsSubjectFilter('all');
+    }
+    setActiveSection(section);
+  };
+
   // Guard view rendering strictly against active role permissions (server enforces independently too)
   const renderSection = () => {
+    if (activeSection === 'skills') {
+      return <SkillsMapView initialSubjectFilter={skillsSubjectFilter} />;
+    }
     if (
       activeSection === 'organizations' &&
       (hasPermission(activeRole, 'platform:manage_organizations') ||
@@ -93,7 +107,7 @@ function PlatformWorkspace() {
     }
     return (
       <OverviewView
-        onNavigate={setActiveSection}
+        onNavigate={handleNavigate}
         onOpenOnboarding={handleOpenOnboarding}
       />
     );
@@ -102,7 +116,7 @@ function PlatformWorkspace() {
   return (
     <AppShell
       activeSection={activeSection}
-      onSelectSection={setActiveSection}
+      onSelectSection={(sec) => handleNavigate(sec)}
       onReplayOnboarding={handleOpenOnboarding}
     >
       {renderSection()}

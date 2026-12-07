@@ -14,10 +14,16 @@ import { apiClient } from '../../lib/apiClient.ts';
 import { ROLE_METADATA, hasPermission } from '../../shared/rbac.ts';
 import type { OrganizationOverviewDto } from '../../shared/types.ts';
 
-export type NavSection = 'overview' | 'organizations' | 'members' | 'classrooms' | 'audit';
+export type NavSection =
+  | 'overview'
+  | 'skills'
+  | 'organizations'
+  | 'members'
+  | 'classrooms'
+  | 'audit';
 
 interface OverviewViewProps {
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (section: NavSection, subjectCode?: string) => void;
   onOpenOnboarding: () => void;
 }
 
@@ -475,16 +481,23 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               المجالات الأساسية الثمانية لخريطة المهارات العربية
             </h2>
           </div>
-          <span className="text-xs text-slate-500 tabular-nums">
-            محمّلة من قاعدة البيانات · {subjects.length} مجالات معتمدة
-          </span>
+          <button
+            type="button"
+            onClick={() => onNavigate('skills', 'all')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C5C] hover:text-[#0B4747] cursor-pointer"
+          >
+            <span>فتح خريطة المهارات الكاملة ({subjects.length} مجالات)</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {subjects.map((subject) => (
-            <div
+            <button
               key={subject.code}
-              className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/90 flex flex-col justify-between"
+              type="button"
+              onClick={() => onNavigate('skills', subject.code)}
+              className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/90 hover:border-teal-300 flex flex-col justify-between text-right transition-colors cursor-pointer"
             >
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -497,10 +510,11 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">{subject.description}</p>
               </div>
-              <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] text-slate-500">
-                بناء المهارات الدقيقة في المرحلة الثانية
+              <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
+                <span>استعراض مهارات المجال</span>
+                <ArrowLeft className="w-3 h-3" />
               </div>
-            </div>
+            </button>
           ))}
         </div>
       </section>

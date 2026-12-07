@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BookOpen,
   Building2,
   Compass,
   Eye,
@@ -25,6 +26,7 @@ interface AppShellProps {
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
+  skills: 'خريطة المهارات',
   organizations: 'المؤسسات والمدارس',
   members: 'الأعضاء والصلاحيات',
   classrooms: 'الفصول الدراسية',
@@ -64,6 +66,12 @@ export function AppShell({
       id: 'overview',
       label: 'لوحة التحكم',
       icon: LayoutDashboard,
+      visible: true,
+    },
+    {
+      id: 'skills',
+      label: 'خريطة المهارات',
+      icon: BookOpen,
       visible: true,
     },
     {

@@ -120,3 +120,75 @@ export interface OnboardingProgressDto {
   shouldAutoShow: boolean;
   canResume: boolean;
 }
+
+export interface SkillMasteryCriteria {
+  minMasteryScore: number;
+  minAttempts: number;
+  minQuestionTypes: number;
+  verificationRequired: boolean;
+}
+
+export interface LinkedSkillRefDto {
+  id: number;
+  skillCode: string;
+  title: string;
+  subjectCode: string;
+  strength?: 'required' | 'recommended';
+}
+
+export interface SkillSummaryDto {
+  id: number;
+  subjectId: number;
+  subjectCode: string;
+  subjectNameAr: string;
+  skillCode: string;
+  title: string;
+  description: string;
+  minGrade: number;
+  maxGrade: number;
+  cognitiveLevel: string;
+  difficultyLevels: number[];
+  trackType: string;
+  grammarTier: string | null;
+  publishStatus: string;
+  version: number;
+  prerequisiteCount: number;
+  dependentCount: number;
+  questionCount: number;
+  updatedAt: string;
+}
+
+export interface SkillDetailDto extends SkillSummaryDto {
+  learningObjectives: string[];
+  masteryCriteria: SkillMasteryCriteria;
+  commonErrors: string[];
+  explanationContent: string | null;
+  prerequisites: LinkedSkillRefDto[];
+  dependents: LinkedSkillRefDto[];
+  createdAt: string;
+}
+
+export interface SkillsDomainSummaryDto {
+  bySubject: Array<{
+    subjectId: number;
+    code: string;
+    nameAr: string;
+    total: number;
+    published: number;
+    inReview: number;
+    draft: number;
+  }>;
+  byTrack: Array<{
+    trackType: string;
+    total: number;
+    published: number;
+  }>;
+  totals: {
+    total: number;
+    published: number;
+    inReview: number;
+    draft: number;
+    prerequisiteLinks: number;
+  };
+}
+
