@@ -33,6 +33,8 @@ interface SkillDetailDrawerProps {
   onSelectSkill: (skillId: number) => void;
   onEdit: (skill: SkillDetailDto) => void;
   onUpdated: (skill: SkillDetailDto) => void;
+  onOpenSkillQuestions?: (skillId: number) => void;
+  onStartSkillPractice?: (skillId: number) => void;
 }
 
 export function SkillDetailDrawer({
@@ -44,6 +46,8 @@ export function SkillDetailDrawer({
   onSelectSkill,
   onEdit,
   onUpdated,
+  onOpenSkillQuestions,
+  onStartSkillPractice,
 }: SkillDetailDrawerProps) {
   const [selectedPrereqId, setSelectedPrereqId] = useState('');
   const [prereqStrength, setPrereqStrength] = useState<'required' | 'recommended'>('required');
@@ -159,6 +163,18 @@ export function SkillDetailDrawer({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onStartSkillPractice && skill.publishStatus === 'published' && skill.questionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onStartSkillPractice(skill.id);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg cursor-pointer"
+              >
+                <span>تدرّب الآن</span>
+              </button>
+            )}
             {canEdit && (
               <button
                 type="button"
@@ -255,8 +271,22 @@ export function SkillDetailDrawer({
               </div>
               <div className="p-3 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
                 <div className="text-slate-500 mb-0.5">الأسئلة المرتبطة</div>
-                <div className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {skill.questionCount} سؤال
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {skill.questionCount} سؤال
+                  </span>
+                  {onOpenSkillQuestions && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenSkillQuestions(skill.id);
+                      }}
+                      className="text-[11px] font-medium text-[#0F5C5C] hover:underline cursor-pointer"
+                    >
+                      عرض الأسئلة
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

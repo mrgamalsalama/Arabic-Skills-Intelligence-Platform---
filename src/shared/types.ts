@@ -192,3 +192,202 @@ export interface SkillsDomainSummaryDto {
   };
 }
 
+export interface QuestionOptionDto {
+  id: number;
+  optionKey: string;
+  optionText: string;
+  isCorrect: boolean;
+  distractorErrorType: string | null;
+  feedbackText: string | null;
+  sortOrder: number;
+}
+
+export interface QuestionDto {
+  id: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  organizationId: number | null;
+  questionText: string;
+  questionType: string;
+  difficultyLevel: number;
+  answerKeyJson: Record<string, unknown>;
+  explanation: string;
+  rationaleCorrect: string | null;
+  commonWrongReasons: string[];
+  expectedErrorType: string | null;
+  hints: string[];
+  expectedTimeSec: number;
+  gradeBand: string;
+  rubricJson: Record<string, unknown> | null;
+  aiGenerated: boolean;
+  reviewStatus: string;
+  reviewedByUserId: number | null;
+  reviewedByName: string | null;
+  publishStatus: string;
+  version: number;
+  options: QuestionOptionDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuestionsSummaryDto {
+  totals: {
+    total: number;
+    publishedAndApproved: number;
+    pendingReview: number;
+    needsRevision: number;
+    aiPendingReview: number;
+  };
+  byType: Array<{
+    questionType: string;
+    count: number;
+  }>;
+  bySubject: Array<{
+    subjectCode: string;
+    subjectNameAr: string;
+    count: number;
+  }>;
+}
+
+// Phase 4: Student Adaptive Practice, Error Diagnosis & Verified Mastery DTOs
+export interface StudentSkillMasteryItemDto {
+  skillId: number;
+  skillCode: string;
+  title: string;
+  description: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  minGrade: number;
+  maxGrade: number;
+  publishedQuestionCount: number;
+  masteryScore: number;
+  confidenceLevel: number;
+  attemptsCount: number;
+  correctCount: number;
+  verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+  verifiedAt: string | null;
+  lastPracticeAt: string | null;
+  nextReviewAt: string | null;
+  prerequisiteSkill: { id: number; skillCode: string; title: string } | null;
+}
+
+export interface RemediationPlanDto {
+  id: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  prerequisiteSkillId: number | null;
+  prerequisiteSkillCode: string | null;
+  prerequisiteSkillTitle: string | null;
+  triggerErrorType: string;
+  status: string;
+  interventionNotes: string | null;
+  preScore: number | null;
+  postScore: number | null;
+  createdAt: string;
+}
+
+export interface RecentLearningSessionDto {
+  id: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  sessionType: 'practice' | 'remediation' | 'verification' | 'enrichment';
+  status: string;
+  currentDifficulty: number;
+  answeredCount: number;
+  correctCount: number;
+  averageScore: number;
+  verificationPassed?: boolean;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface PracticeDashboardDto {
+  studentId: number;
+  organizationId: number;
+  summary: {
+    verifiedCount: number;
+    candidateCount: number;
+    inProgressCount: number;
+    foundationNeededCount: number;
+    totalPublishedSkills: number;
+    totalAttempts: number;
+    overallAccuracy: number;
+    activeRemediationCount: number;
+  };
+  recommendedAction: {
+    skillId: number;
+    skillCode: string;
+    skillTitle: string;
+    sessionType: 'practice' | 'remediation' | 'verification' | 'enrichment';
+    reasonAr: string;
+  } | null;
+  skills: StudentSkillMasteryItemDto[];
+  remediationPlans: RemediationPlanDto[];
+  recentSessions: RecentLearningSessionDto[];
+}
+
+export interface PracticeSessionStateDto {
+  id: number;
+  organizationId: number;
+  studentId: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectNameAr: string;
+  sessionType: 'practice' | 'remediation' | 'verification' | 'enrichment';
+  status: 'active' | 'completed' | 'abandoned';
+  currentDifficulty: number;
+  answeredCount: number;
+  correctCount: number;
+  targetQuestionCount: number;
+  averageScore: number;
+  verificationPassed?: boolean;
+  verificationSummaryAr?: string;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface PracticeSubmitResultDto {
+  evaluation: {
+    isCorrect: boolean;
+    scoreAwarded: number;
+    detectedErrorType: string | null;
+    feedbackAr: string;
+    explanation: string;
+    rationaleCorrect: string | null;
+    requiresHumanReview: boolean;
+    rubricBreakdown?: Array<{
+      criterionName: string;
+      matched: boolean;
+      pointsAwarded: number;
+      maxPoints: number;
+    }>;
+  };
+  adaptiveStep: {
+    previousDifficulty: number;
+    nextDifficulty: number;
+    direction: 'up' | 'down' | 'same';
+    reasonAr: string;
+  };
+  mastery: {
+    masteryScore: number;
+    confidenceLevel: number;
+    attemptsCount: number;
+    correctCount: number;
+    verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+    verifiedNow: boolean;
+  };
+  remediationTriggered: {
+    id: number;
+    triggerErrorType: string;
+    guidanceAr: string;
+    prerequisiteSkill: { id: number; skillCode: string; title: string } | null;
+  } | null;
+  session: PracticeSessionStateDto;
+  nextQuestion: import('./mastery.ts').StudentSafeQuestionPayload | null;
+}

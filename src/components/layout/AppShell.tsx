@@ -4,12 +4,14 @@ import {
   Building2,
   Compass,
   Eye,
+  FileCheck2,
   GraduationCap,
   HelpCircle,
   LayoutDashboard,
   LogOut,
   Menu,
   Shield,
+  Target,
   Users,
   X,
 } from 'lucide-react';
@@ -26,7 +28,9 @@ interface AppShellProps {
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
+  practice: 'التدريب التكيفي',
   skills: 'خريطة المهارات',
+  questions: 'بنك الأسئلة',
   organizations: 'المؤسسات والمدارس',
   members: 'الأعضاء والصلاحيات',
   classrooms: 'الفصول الدراسية',
@@ -69,10 +73,25 @@ export function AppShell({
       visible: true,
     },
     {
+      id: 'practice',
+      label: 'التدريب التكيفي',
+      icon: Target,
+      visible: activeRole === 'student' || activeRole === 'platform_super_admin',
+    },
+    {
       id: 'skills',
       label: 'خريطة المهارات',
       icon: BookOpen,
       visible: true,
+    },
+    {
+      id: 'questions',
+      label: 'بنك الأسئلة',
+      icon: FileCheck2,
+      visible:
+        activeRole === 'platform_super_admin' ||
+        activeRole === 'academic_supervisor' ||
+        activeRole === 'teacher',
     },
     {
       id: 'organizations',

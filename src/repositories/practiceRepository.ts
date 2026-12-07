@@ -1,0 +1,1188 @@
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  auditLogs,
+  learningSessions,
+  organizationMembers,
+  questionOptions,
+  questions,
+  remediationPlans,
+  skillPrerequisites,
+  skills,
+  studentResponses,
+  studentSkillMastery,
+  students,
+  subjects,
+} from '../db/schema.ts';
+import { evaluateStudentResponse, type QuestionRubric } from '../shared/grading.ts';
+import {
+  calculateSkillMasteryMetrics,
+  computeNextDifficulty,
+  diagnoseErrorPattern,
+  evaluateVerificationSessionPass,
+  sanitizeQuestionForStudent,
+  type AdaptiveResponseSignal,
+  type MasteryStatus,
+  type SessionType,
+  type StudentSafeQuestionPayload,
+} from '../shared/mastery.ts';
+import type { QuestionType } from '../shared/questions.ts';
+import type {
+  PracticeDashboardDto,
+  PracticeSessionStateDto,
+  PracticeSubmitResultDto,
+  RecentLearningSessionDto,
+  RemediationPlanDto,
+  SkillMasteryCriteria,
+  StudentSkillMasteryItemDto,
+} from '../shared/types.ts';
+
+function normalizeCriteria(raw: Record<string, unknown> | null | undefined): SkillMasteryCriteria {
+  return {
+    minMasteryScore: Number(raw?.minMasteryScore ?? 85),
+    minAttempts: Number(raw?.minAttempts ?? 4),
+    minQuestionTypes: Number(raw?.minQuestionTypes ?? 2),
+    verificationRequired: raw?.verificationRequired !== false,
+  };
+}
+
+/**
+ * Ensures a tenant-scoped `students` profile row exists for an authorized student
+ * (or platform_super_admin previewing/testing the live adaptive learning engine).
+ */
+export async function ensureStudentProfileForOrg(params: {
+  organizationId: number;
+  userId: number;
+  isPlatformSuperAdmin: boolean;
+}): Promise<{ studentId: number; gradeLevel: number }> {
+  const { organizationId, userId, isPlatformSuperAdmin } = params;
+
+  const [existing] = await db
+    .select({ id: students.id, gradeLevel: students.gradeLevel })
+    .from(students)
+    .where(and(eq(students.organizationId, organizationId), eq(students.userId, userId)))
+    .limit(1);
+
+  if (existing) {
+    return { studentId: existing.id, gradeLevel: existing.gradeLevel };
+  }
+
+  let [member] = await db
+    .select({ id: organizationMembers.id, role: organizationMembers.role, status: organizationMembers.status })
+    .from(organizationMembers)
+    .where(
+      and(
+        eq(organizationMembers.organizationId, organizationId),
+        eq(organizationMembers.userId, userId)
+      )
+    )
+    .limit(1);
+
+  if (!member) {
+    if (!isPlatformSuperAdmin) {
+      throw new Error('لا توجد عضوية فعالة لك داخل هذه المؤسسة.');
+    }
+    await db
+      .insert(organizationMembers)
+      .values({
+        organizationId,
+        userId,
+        role: 'organization_admin',
+        status: 'active',
+      })
+      .onConflictDoNothing();
+
+    [member] = await db
+      .select({ id: organizationMembers.id, role: organizationMembers.role, status: organizationMembers.status })
+      .from(organizationMembers)
+      .where(
+        and(
+          eq(organizationMembers.organizationId, organizationId),
+          eq(organizationMembers.userId, userId)
+        )
+      )
+      .limit(1);
+  }
+
+  if (!member) {
+    throw new Error('تعذّر تجهيز ملف المتدرب داخل المؤسسة.');
+  }
+
+  await db
+    .insert(students)
+    .values({
+      organizationId,
+      userId,
+      memberId: member.id,
+      gradeLevel: 6,
+      primaryTrack: 'micro_skills',
+    })
+    .onConflictDoNothing();
+
+  const [created] = await db
+    .select({ id: students.id, gradeLevel: students.gradeLevel })
+    .from(students)
+    .where(and(eq(students.organizationId, organizationId), eq(students.userId, userId)))
+    .limit(1);
+
+  if (!created) {
+    throw new Error('تعذّر إنشاء ملف الطالب التدريبي.');
+  }
+
+  return { studentId: created.id, gradeLevel: created.gradeLevel };
+}
+
+async function selectAdaptiveQuestionForSession(params: {
+  skillId: number;
+  targetDifficulty: number;
+  excludeQuestionIds: number[];
+  hintsAllowed: boolean;
+}): Promise<StudentSafeQuestionPayload | null> {
+  const { skillId, targetDifficulty, excludeQuestionIds, hintsAllowed } = params;
+
+  const pool = await db
+    .select()
+    .from(questions)
+    .where(
+      and(
+        eq(questions.skillId, skillId),
+        eq(questions.reviewStatus, 'approved'),
+        eq(questions.publishStatus, 'published')
+      )
+    )
+    .orderBy(asc(questions.difficultyLevel), asc(questions.id));
+
+  if (pool.length === 0) return null;
+
+  const excludeSet = new Set(excludeQuestionIds);
+  const unseen = pool.filter((q) => !excludeSet.has(q.id));
+  if (unseen.length === 0) return null;
+
+  // Pick the unseen question closest to targetDifficulty (preferring variety in questionType if tied)
+  unseen.sort((a, b) => {
+    const diffA = Math.abs(a.difficultyLevel - targetDifficulty);
+    const diffB = Math.abs(b.difficultyLevel - targetDifficulty);
+    if (diffA !== diffB) return diffA - diffB;
+    return a.id - b.id;
+  });
+
+  const chosen = unseen[0];
+  const opts = await db
+    .select({
+      optionKey: questionOptions.optionKey,
+      optionText: questionOptions.optionText,
+      sortOrder: questionOptions.sortOrder,
+    })
+    .from(questionOptions)
+    .where(eq(questionOptions.questionId, chosen.id))
+    .orderBy(asc(questionOptions.sortOrder), asc(questionOptions.id));
+
+  return sanitizeQuestionForStudent({
+    id: chosen.id,
+    skillId: chosen.skillId,
+    questionText: chosen.questionText,
+    questionType: chosen.questionType as QuestionType,
+    difficultyLevel: chosen.difficultyLevel,
+    expectedTimeSec: chosen.expectedTimeSec,
+    gradeBand: chosen.gradeBand,
+    hints: chosen.hintsJson ?? [],
+    answerKeyJson: chosen.answerKeyJson ?? {},
+    rubricJson: chosen.rubricJson ?? null,
+    options: opts,
+    hintsAllowed,
+  });
+}
+
+export async function getStudentPracticeDashboard(params: {
+  organizationId: number;
+  studentId: number;
+}): Promise<PracticeDashboardDto> {
+  const { organizationId, studentId } = params;
+
+  try {
+    const [publishedSkills, questionCounts, prereqLinks, masteryRows, remRows, sessionRows] =
+      await Promise.all([
+        db
+          .select({
+            skill: skills,
+            subject: subjects,
+          })
+          .from(skills)
+          .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+          .where(eq(skills.publishStatus, 'published'))
+          .orderBy(asc(subjects.sortOrder), asc(skills.skillCode)),
+
+        db
+          .select({
+            skillId: questions.skillId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(questions)
+          .where(
+            and(
+              eq(questions.reviewStatus, 'approved'),
+              eq(questions.publishStatus, 'published')
+            )
+          )
+          .groupBy(questions.skillId),
+
+        db
+          .select({
+            skillId: skillPrerequisites.skillId,
+            prereqId: skills.id,
+            prereqCode: skills.skillCode,
+            prereqTitle: skills.title,
+          })
+          .from(skillPrerequisites)
+          .innerJoin(skills, eq(skillPrerequisites.prerequisiteSkillId, skills.id))
+          .orderBy(asc(skillPrerequisites.id)),
+
+        db
+          .select()
+          .from(studentSkillMastery)
+          .where(
+            and(
+              eq(studentSkillMastery.organizationId, organizationId),
+              eq(studentSkillMastery.studentId, studentId)
+            )
+          ),
+
+        db
+          .select({
+            plan: remediationPlans,
+            skillCode: skills.skillCode,
+            skillTitle: skills.title,
+          })
+          .from(remediationPlans)
+          .innerJoin(skills, eq(remediationPlans.skillId, skills.id))
+          .where(
+            and(
+              eq(remediationPlans.organizationId, organizationId),
+              eq(remediationPlans.studentId, studentId),
+              inArray(remediationPlans.status, ['active', 'in_progress'])
+            )
+          )
+          .orderBy(desc(remediationPlans.createdAt))
+          .limit(10),
+
+        db
+          .select({
+            session: learningSessions,
+            skillCode: skills.skillCode,
+            skillTitle: skills.title,
+          })
+          .from(learningSessions)
+          .innerJoin(skills, eq(learningSessions.skillId, skills.id))
+          .where(
+            and(
+              eq(learningSessions.organizationId, organizationId),
+              eq(learningSessions.studentId, studentId)
+            )
+          )
+          .orderBy(desc(learningSessions.startedAt))
+          .limit(8),
+      ]);
+
+    const qCountMap = new Map(questionCounts.map((r) => [r.skillId, r.count]));
+    const masteryMap = new Map(masteryRows.map((m) => [m.skillId, m]));
+    const skillLookup = new Map(publishedSkills.map((s) => [s.skill.id, s.skill]));
+
+    const firstPrereqMap = new Map<number, { id: number; skillCode: string; title: string }>();
+    for (const p of prereqLinks) {
+      if (!firstPrereqMap.has(p.skillId)) {
+        firstPrereqMap.set(p.skillId, {
+          id: p.prereqId,
+          skillCode: p.prereqCode,
+          title: p.prereqTitle,
+        });
+      }
+    }
+
+    const skillItems: StudentSkillMasteryItemDto[] = publishedSkills.map(({ skill, subject }) => {
+      const m = masteryMap.get(skill.id);
+      return {
+        skillId: skill.id,
+        skillCode: skill.skillCode,
+        title: skill.title,
+        description: skill.description,
+        subjectCode: subject.code,
+        subjectNameAr: subject.nameAr,
+        minGrade: skill.minGrade,
+        maxGrade: skill.maxGrade,
+        publishedQuestionCount: qCountMap.get(skill.id) ?? 0,
+        masteryScore: m ? Math.round(Number(m.masteryScore)) : 0,
+        confidenceLevel: m ? Math.round(Number(m.confidenceLevel)) : 0,
+        attemptsCount: m?.attemptsCount ?? 0,
+        correctCount: m?.correctCount ?? 0,
+        verificationStatus: (m?.verificationStatus as MasteryStatus) ?? 'unverified',
+        verifiedAt: m?.verifiedAt ? m.verifiedAt.toISOString() : null,
+        lastPracticeAt: m?.lastPracticeAt ? m.lastPracticeAt.toISOString() : null,
+        nextReviewAt: m?.nextReviewAt ? m.nextReviewAt.toISOString() : null,
+        prerequisiteSkill: firstPrereqMap.get(skill.id) ?? null,
+      };
+    });
+
+    // Sort skills so actionable/richly populated ones appear first cleanly
+    skillItems.sort((a, b) => b.publishedQuestionCount - a.publishedQuestionCount);
+
+    const remediationDtos: RemediationPlanDto[] = remRows.map(({ plan, skillCode, skillTitle }) => {
+      const preSkill = plan.prerequisiteSkillId ? skillLookup.get(plan.prerequisiteSkillId) : null;
+      return {
+        id: plan.id,
+        skillId: plan.skillId,
+        skillCode,
+        skillTitle,
+        prerequisiteSkillId: plan.prerequisiteSkillId,
+        prerequisiteSkillCode: preSkill?.skillCode ?? null,
+        prerequisiteSkillTitle: preSkill?.title ?? null,
+        triggerErrorType: plan.triggerErrorType,
+        status: plan.status,
+        interventionNotes: plan.interventionNotes,
+        preScore: plan.preScore ? Math.round(Number(plan.preScore)) : null,
+        postScore: plan.postScore ? Math.round(Number(plan.postScore)) : null,
+        createdAt: plan.createdAt.toISOString(),
+      };
+    });
+
+    const recentSessions: RecentLearningSessionDto[] = sessionRows.map(
+      ({ session, skillCode, skillTitle }) => {
+        const sJson = session.summaryJson ?? {};
+        return {
+          id: session.id,
+          skillId: session.skillId,
+          skillCode,
+          skillTitle,
+          sessionType: session.sessionType as SessionType,
+          status: session.status,
+          currentDifficulty: session.currentDifficulty,
+          answeredCount: Number(sJson.answeredCount ?? 0),
+          correctCount: Number(sJson.correctCount ?? 0),
+          averageScore: Number(sJson.averageScore ?? 0),
+          verificationPassed:
+            typeof sJson.verificationPassed === 'boolean' ? sJson.verificationPassed : undefined,
+          startedAt: session.startedAt.toISOString(),
+          completedAt: session.completedAt ? session.completedAt.toISOString() : null,
+        };
+      }
+    );
+
+    const verifiedCount = skillItems.filter((s) => s.verificationStatus === 'verified').length;
+    const candidateCount = skillItems.filter((s) => s.verificationStatus === 'candidate').length;
+    const inProgressCount = skillItems.filter((s) => s.verificationStatus === 'in_progress').length;
+    const foundationNeededCount = skillItems.filter(
+      (s) => s.verificationStatus === 'foundation_needed'
+    ).length;
+    const totalAttempts = skillItems.reduce((sum, s) => sum + s.attemptsCount, 0);
+    const totalCorrect = skillItems.reduce((sum, s) => sum + s.correctCount, 0);
+    const overallAccuracy = totalAttempts > 0 ? Math.round((totalCorrect / totalAttempts) * 100) : 0;
+
+    // Next recommended action priority:
+    // 1. Active remediation plan (prerequisite or skill itself)
+    // 2. Candidate skill ready for independent verification test
+    // 3. In-progress skill with published questions
+    // 4. Flagship unverified skill with richest adaptive question pool
+    let recommendedAction: PracticeDashboardDto['recommendedAction'] = null;
+    if (remediationDtos.length > 0) {
+      const rem = remediationDtos[0];
+      const targetId =
+        rem.prerequisiteSkillId && (qCountMap.get(rem.prerequisiteSkillId) ?? 0) > 0
+          ? rem.prerequisiteSkillId
+          : rem.skillId;
+      const targetSkill = skillItems.find((s) => s.skillId === targetId);
+      if (targetSkill && targetSkill.publishedQuestionCount > 0) {
+        recommendedAction = {
+          skillId: targetSkill.skillId,
+          skillCode: targetSkill.skillCode,
+          skillTitle: targetSkill.title,
+          sessionType: 'remediation',
+          reasonAr:
+            rem.interventionNotes ||
+            'خطة تأسيس علاجية موجهة لمعالجة الأخطاء المتكررة وبناء الثقة في القاعدة.',
+        };
+      }
+    }
+    if (!recommendedAction) {
+      const candidate = skillItems.find(
+        (s) => s.verificationStatus === 'candidate' && s.publishedQuestionCount >= 1
+      );
+      if (candidate) {
+        recommendedAction = {
+          skillId: candidate.skillId,
+          skillCode: candidate.skillCode,
+          skillTitle: candidate.title,
+          sessionType: 'verification',
+          reasonAr: `بلغت درجة إتقانك ${candidate.masteryScore}%! حان وقت اختبار التحقق المستقل لإثبات الإتقان رسميًا.`,
+        };
+      }
+    }
+    if (!recommendedAction) {
+      const nextSkill =
+        skillItems.find(
+          (s) => s.verificationStatus === 'in_progress' && s.publishedQuestionCount >= 1
+        ) ??
+        skillItems.find(
+          (s) => s.verificationStatus === 'unverified' && s.publishedQuestionCount >= 3
+        ) ??
+        skillItems.find((s) => s.publishedQuestionCount >= 1);
+
+      if (nextSkill) {
+        recommendedAction = {
+          skillId: nextSkill.skillId,
+          skillCode: nextSkill.skillCode,
+          skillTitle: nextSkill.title,
+          sessionType: 'practice',
+          reasonAr:
+            nextSkill.attemptsCount > 0
+              ? 'استكمل تدريبك التكيفي على هذه المهارة للوصول إلى مرحلة التحقق المستقل.'
+              : 'مهارة تأسيسية جاهزة بمجموعة أسئلة متدرجة الصعوبة لتجربة المحرّك التكيفي.',
+        };
+      }
+    }
+
+    return {
+      studentId,
+      organizationId,
+      summary: {
+        verifiedCount,
+        candidateCount,
+        inProgressCount,
+        foundationNeededCount,
+        totalPublishedSkills: skillItems.length,
+        totalAttempts,
+        overallAccuracy,
+        activeRemediationCount: remediationDtos.length,
+      },
+      recommendedAction,
+      skills: skillItems,
+      remediationPlans: remediationDtos,
+      recentSessions,
+    };
+  } catch (error) {
+    console.error('Failed to load student practice dashboard:', error);
+    throw new Error('تعذّر تحميل مساحة التدريب التكيفي.', { cause: error });
+  }
+}
+
+export async function startLearningSession(params: {
+  organizationId: number;
+  studentId: number;
+  skillId: number;
+  sessionType: SessionType;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<{
+  session: PracticeSessionStateDto;
+  currentQuestion: StudentSafeQuestionPayload;
+  mastery: {
+    masteryScore: number;
+    confidenceLevel: number;
+    attemptsCount: number;
+    correctCount: number;
+    verificationStatus: MasteryStatus;
+  };
+}> {
+  const { organizationId, studentId, skillId, sessionType, actorUserId, actorRole, ipAddress } =
+    params;
+
+  const [skillRow] = await db
+    .select({
+      skill: skills,
+      subjectNameAr: subjects.nameAr,
+    })
+    .from(skills)
+    .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+    .where(and(eq(skills.id, skillId), eq(skills.publishStatus, 'published')))
+    .limit(1);
+
+  if (!skillRow) {
+    throw new Error('المهارة المطلوبة غير موجودة أو غير منشورة للتدريب بعد.');
+  }
+
+  const availablePool = await db
+    .select({ id: questions.id })
+    .from(questions)
+    .where(
+      and(
+        eq(questions.skillId, skillId),
+        eq(questions.reviewStatus, 'approved'),
+        eq(questions.publishStatus, 'published')
+      )
+    );
+
+  if (availablePool.length === 0) {
+    throw new Error('لا توجد أسئلة معتمدة ومنشورة لهذه المهارة في بنك الأسئلة حاليًا.');
+  }
+
+  const [existingMastery] = await db
+    .select()
+    .from(studentSkillMastery)
+    .where(
+      and(
+        eq(studentSkillMastery.organizationId, organizationId),
+        eq(studentSkillMastery.studentId, studentId),
+        eq(studentSkillMastery.skillId, skillId)
+      )
+    )
+    .limit(1);
+
+  const startingDifficulty =
+    sessionType === 'remediation'
+      ? 1
+      : sessionType === 'verification'
+      ? 3
+      : sessionType === 'enrichment'
+      ? 4
+      : existingMastery && Number(existingMastery.masteryScore) >= 75
+      ? 3
+      : 2;
+
+  const targetQuestionCount =
+    sessionType === 'verification'
+      ? Math.min(4, availablePool.length)
+      : Math.min(5, availablePool.length);
+
+  const hintsAllowed = sessionType !== 'verification';
+
+  const firstQuestion = await selectAdaptiveQuestionForSession({
+    skillId,
+    targetDifficulty: startingDifficulty,
+    excludeQuestionIds: [],
+    hintsAllowed,
+  });
+
+  if (!firstQuestion) {
+    throw new Error('تعذّر اختيار السؤال الأول للجلسة.');
+  }
+
+  const [inserted] = await db
+    .insert(learningSessions)
+    .values({
+      organizationId,
+      studentId,
+      skillId,
+      sessionType,
+      status: 'active',
+      currentDifficulty: firstQuestion.difficultyLevel,
+      summaryJson: {
+        answeredCount: 0,
+        correctCount: 0,
+        averageScore: 0,
+        targetQuestionCount,
+      },
+    })
+    .returning();
+
+  await db.insert(auditLogs).values({
+    organizationId,
+    actorUserId,
+    actorRole,
+    action: 'practice.session_started',
+    resourceType: 'learning_session',
+    resourceId: String(inserted.id),
+    metadataJson: {
+      skillCode: skillRow.skill.skillCode,
+      sessionType,
+      targetQuestionCount,
+    },
+    ipAddress: ipAddress ?? null,
+  });
+
+  return {
+    session: {
+      id: inserted.id,
+      organizationId: inserted.organizationId,
+      studentId: inserted.studentId,
+      skillId: inserted.skillId,
+      skillCode: skillRow.skill.skillCode,
+      skillTitle: skillRow.skill.title,
+      subjectNameAr: skillRow.subjectNameAr,
+      sessionType,
+      status: 'active',
+      currentDifficulty: inserted.currentDifficulty,
+      answeredCount: 0,
+      correctCount: 0,
+      targetQuestionCount,
+      averageScore: 0,
+      startedAt: inserted.startedAt.toISOString(),
+      completedAt: null,
+    },
+    currentQuestion: firstQuestion,
+    mastery: {
+      masteryScore: existingMastery ? Math.round(Number(existingMastery.masteryScore)) : 0,
+      confidenceLevel: existingMastery ? Math.round(Number(existingMastery.confidenceLevel)) : 0,
+      attemptsCount: existingMastery?.attemptsCount ?? 0,
+      correctCount: existingMastery?.correctCount ?? 0,
+      verificationStatus: (existingMastery?.verificationStatus as MasteryStatus) ?? 'unverified',
+    },
+  };
+}
+
+export async function getProgressiveHintForSession(params: {
+  organizationId: number;
+  studentId: number;
+  sessionId: number;
+  questionId: number;
+  hintIndex: number;
+}): Promise<{ hintText: string; hintIndex: number; totalHintsCount: number }> {
+  const { organizationId, studentId, sessionId, questionId, hintIndex } = params;
+
+  const [session] = await db
+    .select()
+    .from(learningSessions)
+    .where(
+      and(
+        eq(learningSessions.id, sessionId),
+        eq(learningSessions.organizationId, organizationId),
+        eq(learningSessions.studentId, studentId)
+      )
+    )
+    .limit(1);
+
+  if (!session || session.status !== 'active') {
+    throw new Error('جلسة التدريب غير نشطة أو غير مصرح بها.');
+  }
+
+  if (session.sessionType === 'verification') {
+    throw new Error('التلميحات غير متاحة أثناء اختبار التحقق المستقل من الإتقان.');
+  }
+
+  const [q] = await db
+    .select({
+      id: questions.id,
+      skillId: questions.skillId,
+      hintsJson: questions.hintsJson,
+    })
+    .from(questions)
+    .where(
+      and(
+        eq(questions.id, questionId),
+        eq(questions.skillId, session.skillId),
+        eq(questions.reviewStatus, 'approved'),
+        eq(questions.publishStatus, 'published')
+      )
+    )
+    .limit(1);
+
+  if (!q) {
+    throw new Error('السؤال غير مرتبط بهذه الجلسة.');
+  }
+
+  const hints = q.hintsJson ?? [];
+  if (hintIndex < 0 || hintIndex >= hints.length) {
+    throw new Error('لا تتوفر تلميحات إضافية لهذا السؤال.');
+  }
+
+  return {
+    hintText: hints[hintIndex],
+    hintIndex,
+    totalHintsCount: hints.length,
+  };
+}
+
+export async function submitSessionAnswer(params: {
+  organizationId: number;
+  studentId: number;
+  sessionId: number;
+  questionId: number;
+  idempotencyKey: string;
+  submittedAnswer: Record<string, unknown>;
+  hintsUsedCount: number;
+  responseTimeMs?: number | null;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<PracticeSubmitResultDto> {
+  const {
+    organizationId,
+    studentId,
+    sessionId,
+    questionId,
+    idempotencyKey,
+    submittedAnswer,
+    hintsUsedCount,
+    responseTimeMs,
+    actorUserId,
+    actorRole,
+    ipAddress,
+  } = params;
+
+  // 1. Validate session ownership & active status
+  const [sessionRow] = await db
+    .select({
+      session: learningSessions,
+      skill: skills,
+      subjectNameAr: subjects.nameAr,
+    })
+    .from(learningSessions)
+    .innerJoin(skills, eq(learningSessions.skillId, skills.id))
+    .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+    .where(
+      and(
+        eq(learningSessions.id, sessionId),
+        eq(learningSessions.organizationId, organizationId),
+        eq(learningSessions.studentId, studentId)
+      )
+    )
+    .limit(1);
+
+  if (!sessionRow) {
+    throw new Error('جلسة التدريب غير موجودة أو لا تنتمي إلى حسابك.');
+  }
+
+  const { session, skill, subjectNameAr } = sessionRow;
+  const sessionType = session.sessionType as SessionType;
+  const hintsAllowed = sessionType !== 'verification';
+  const effectiveHintsCount = hintsAllowed ? Math.max(0, hintsUsedCount) : 0;
+
+  // 2. Load question + options from DB (single source of truth for grading)
+  const [q] = await db
+    .select()
+    .from(questions)
+    .where(
+      and(
+        eq(questions.id, questionId),
+        eq(questions.skillId, session.skillId),
+        eq(questions.reviewStatus, 'approved'),
+        eq(questions.publishStatus, 'published')
+      )
+    )
+    .limit(1);
+
+  if (!q) {
+    throw new Error('السؤال غير موجود ضمن هذه المهارة.');
+  }
+
+  const qOpts = await db
+    .select()
+    .from(questionOptions)
+    .where(eq(questionOptions.questionId, q.id))
+    .orderBy(asc(questionOptions.sortOrder), asc(questionOptions.id));
+
+  // 3. Deterministic server-side grading
+  const evaluation = evaluateStudentResponse({
+    questionType: q.questionType as QuestionType,
+    answerKey: q.answerKeyJson ?? {},
+    options: qOpts,
+    expectedErrorType: q.expectedErrorType,
+    rubric: (q.rubricJson as QuestionRubric | null) ?? null,
+    submittedAnswer,
+  });
+
+  // 4. Idempotent response persistence
+  const [existingIdempotent] = await db
+    .select()
+    .from(studentResponses)
+    .where(eq(studentResponses.idempotencyKey, idempotencyKey))
+    .limit(1);
+
+  if (!existingIdempotent) {
+    if (session.status !== 'active') {
+      throw new Error('تم إنهاء هذه الجلسة بالفعل ولا يمكن إرسال إجابات جديدة إليها.');
+    }
+
+    await db.insert(studentResponses).values({
+      organizationId,
+      sessionId: session.id,
+      studentId,
+      skillId: skill.id,
+      questionId: q.id,
+      idempotencyKey,
+      submittedAnswerJson: submittedAnswer,
+      isCorrect: evaluation.isCorrect,
+      scoreAwarded: String(evaluation.scoreAwarded),
+      errorType: evaluation.detectedErrorType,
+      hintsUsedCount: effectiveHintsCount,
+      responseTimeMs: responseTimeMs ?? null,
+    });
+  }
+
+  // 5. Load all responses for this session and for this student+skill
+  const [sessionRespRows, allSkillRespRows, prereqRows, existingMasteryRows] = await Promise.all([
+    db
+      .select({
+        resp: studentResponses,
+        difficultyLevel: questions.difficultyLevel,
+        questionType: questions.questionType,
+        expectedTimeSec: questions.expectedTimeSec,
+      })
+      .from(studentResponses)
+      .innerJoin(questions, eq(studentResponses.questionId, questions.id))
+      .where(eq(studentResponses.sessionId, session.id))
+      .orderBy(asc(studentResponses.createdAt), asc(studentResponses.id)),
+
+    db
+      .select({
+        resp: studentResponses,
+        difficultyLevel: questions.difficultyLevel,
+        questionType: questions.questionType,
+        expectedTimeSec: questions.expectedTimeSec,
+        sType: learningSessions.sessionType,
+      })
+      .from(studentResponses)
+      .innerJoin(questions, eq(studentResponses.questionId, questions.id))
+      .innerJoin(learningSessions, eq(studentResponses.sessionId, learningSessions.id))
+      .where(
+        and(
+          eq(studentResponses.organizationId, organizationId),
+          eq(studentResponses.studentId, studentId),
+          eq(studentResponses.skillId, skill.id)
+        )
+      )
+      .orderBy(asc(studentResponses.createdAt), asc(studentResponses.id)),
+
+    db
+      .select({
+        id: skills.id,
+        skillCode: skills.skillCode,
+        title: skills.title,
+      })
+      .from(skillPrerequisites)
+      .innerJoin(skills, eq(skillPrerequisites.prerequisiteSkillId, skills.id))
+      .where(eq(skillPrerequisites.skillId, skill.id))
+      .orderBy(asc(skillPrerequisites.id))
+      .limit(1),
+
+    db
+      .select()
+      .from(studentSkillMastery)
+      .where(
+        and(
+          eq(studentSkillMastery.organizationId, organizationId),
+          eq(studentSkillMastery.studentId, studentId),
+          eq(studentSkillMastery.skillId, skill.id)
+        )
+      )
+      .limit(1),
+  ]);
+
+  const sessionSignals: AdaptiveResponseSignal[] = sessionRespRows.map((r) => ({
+    isCorrect: r.resp.isCorrect,
+    scoreAwarded: Number(r.resp.scoreAwarded),
+    difficultyLevel: r.difficultyLevel,
+    questionType: r.questionType,
+    hintsUsedCount: r.resp.hintsUsedCount,
+    errorType: r.resp.errorType,
+    sessionType,
+    responseTimeMs: r.resp.responseTimeMs,
+    expectedTimeSec: r.expectedTimeSec,
+  }));
+
+  const allSkillSignals: AdaptiveResponseSignal[] = allSkillRespRows.map((r) => ({
+    isCorrect: r.resp.isCorrect,
+    scoreAwarded: Number(r.resp.scoreAwarded),
+    difficultyLevel: r.difficultyLevel,
+    questionType: r.questionType,
+    hintsUsedCount: r.resp.hintsUsedCount,
+    errorType: r.resp.errorType,
+    sessionType: r.sType,
+    responseTimeMs: r.resp.responseTimeMs,
+    expectedTimeSec: r.expectedTimeSec,
+  }));
+
+  const answeredQuestionIds = sessionRespRows.map((r) => r.resp.questionId);
+  const answeredCount = sessionRespRows.length;
+  const sessionCorrectCount = sessionRespRows.filter((r) => r.resp.isCorrect).length;
+  const sessionAvgScore =
+    answeredCount > 0
+      ? Math.round(
+          sessionRespRows.reduce((sum, r) => sum + Number(r.resp.scoreAwarded), 0) / answeredCount
+        )
+      : 0;
+
+  const targetQuestionCount = Number(session.summaryJson?.targetQuestionCount ?? 4);
+
+  // 6. Adaptive Difficulty adjustment
+  const adaptiveStep = computeNextDifficulty({
+    currentDifficulty: session.currentDifficulty,
+    sessionType,
+    recentSessionResponses: sessionSignals,
+  });
+
+  // 7. Determine next unseen question or session completion
+  let nextQuestion: StudentSafeQuestionPayload | null = null;
+  if (answeredCount < targetQuestionCount) {
+    nextQuestion = await selectAdaptiveQuestionForSession({
+      skillId: skill.id,
+      targetDifficulty: adaptiveStep.nextDifficulty,
+      excludeQuestionIds: answeredQuestionIds,
+      hintsAllowed,
+    });
+  }
+
+  const isCompleted = nextQuestion === null;
+  let verificationPassed: boolean | undefined;
+  let verificationSummaryAr: string | undefined;
+
+  if (isCompleted && sessionType === 'verification') {
+    const vCheck = evaluateVerificationSessionPass({
+      sessionResponses: sessionSignals,
+      targetQuestionCount,
+    });
+    verificationPassed = vCheck.passed;
+    verificationSummaryAr = vCheck.reasonAr;
+  }
+
+  // 8. Recompute Verified Mastery state & persist in student_skill_mastery
+  const prevMastery = existingMasteryRows[0] ?? null;
+  const criteria = normalizeCriteria(skill.masteryCriteriaJson);
+  const masteryMetrics = calculateSkillMasteryMetrics({
+    responses: allSkillSignals,
+    criteria,
+    previousStatus: (prevMastery?.verificationStatus as MasteryStatus) ?? 'unverified',
+    verificationSessionPassed: verificationPassed === true,
+  });
+
+  const now = new Date();
+  const nextReviewDate = new Date(now.getTime() + masteryMetrics.nextReviewDays * 86_400_000);
+  const verifiedAtVal =
+    masteryMetrics.verificationStatus === 'verified'
+      ? prevMastery?.verifiedAt ?? now
+      : prevMastery?.verifiedAt ?? null;
+
+  await db
+    .insert(studentSkillMastery)
+    .values({
+      organizationId,
+      studentId,
+      skillId: skill.id,
+      masteryScore: String(masteryMetrics.masteryScore),
+      confidenceLevel: String(masteryMetrics.confidenceLevel),
+      attemptsCount: masteryMetrics.attemptsCount,
+      correctCount: masteryMetrics.correctCount,
+      verificationStatus: masteryMetrics.verificationStatus,
+      verifiedAt: verifiedAtVal,
+      lastPracticeAt: now,
+      nextReviewAt: nextReviewDate,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [
+        studentSkillMastery.organizationId,
+        studentSkillMastery.studentId,
+        studentSkillMastery.skillId,
+      ],
+      set: {
+        masteryScore: String(masteryMetrics.masteryScore),
+        confidenceLevel: String(masteryMetrics.confidenceLevel),
+        attemptsCount: masteryMetrics.attemptsCount,
+        correctCount: masteryMetrics.correctCount,
+        verificationStatus: masteryMetrics.verificationStatus,
+        verifiedAt: verifiedAtVal,
+        lastPracticeAt: now,
+        nextReviewAt: nextReviewDate,
+        updatedAt: now,
+      },
+    });
+
+  // 9. Error Diagnosis & Targeted Remediation Plan Trigger
+  const primaryPrereq = prereqRows[0] ?? null;
+  const diagnosis = diagnoseErrorPattern({
+    recentResponses: allSkillSignals,
+    hasPrerequisiteSkill: primaryPrereq !== null,
+  });
+
+  let remediationTriggered: PracticeSubmitResultDto['remediationTriggered'] = null;
+
+  // Complete existing active remediation plans if student achieved strong mastery in remediation or verification
+  if (
+    isCompleted &&
+    (sessionType === 'remediation' || verificationPassed === true) &&
+    sessionAvgScore >= 75
+  ) {
+    await db
+      .update(remediationPlans)
+      .set({
+        status: 'completed',
+        postScore: String(masteryMetrics.masteryScore),
+        completedAt: now,
+      })
+      .where(
+        and(
+          eq(remediationPlans.organizationId, organizationId),
+          eq(remediationPlans.studentId, studentId),
+          eq(remediationPlans.skillId, skill.id),
+          inArray(remediationPlans.status, ['active', 'in_progress'])
+        )
+      );
+  } else if (
+    !evaluation.isCorrect &&
+    diagnosis.shouldTriggerRemediation &&
+    diagnosis.dominantErrorType
+  ) {
+    // Check if an active remediation plan already exists for this skill
+    const [existingPlan] = await db
+      .select()
+      .from(remediationPlans)
+      .where(
+        and(
+          eq(remediationPlans.organizationId, organizationId),
+          eq(remediationPlans.studentId, studentId),
+          eq(remediationPlans.skillId, skill.id),
+          inArray(remediationPlans.status, ['active', 'in_progress'])
+        )
+      )
+      .limit(1);
+
+    const linkedPrereqId =
+      diagnosis.recommendPrerequisiteReview && primaryPrereq ? primaryPrereq.id : null;
+
+    if (existingPlan) {
+      await db
+        .update(remediationPlans)
+        .set({
+          triggerErrorType: diagnosis.dominantErrorType,
+          prerequisiteSkillId: linkedPrereqId ?? existingPlan.prerequisiteSkillId,
+          interventionNotes: diagnosis.guidanceAr ?? existingPlan.interventionNotes,
+        })
+        .where(eq(remediationPlans.id, existingPlan.id));
+
+      remediationTriggered = {
+        id: existingPlan.id,
+        triggerErrorType: diagnosis.dominantErrorType,
+        guidanceAr:
+          diagnosis.guidanceAr ||
+          'تم تحديث خطتك العلاجية الموجهة لدعم هذه المهارة بخطوات ميسرة.',
+        prerequisiteSkill: linkedPrereqId && primaryPrereq ? primaryPrereq : null,
+      };
+    } else {
+      const [insertedPlan] = await db
+        .insert(remediationPlans)
+        .values({
+          organizationId,
+          studentId,
+          skillId: skill.id,
+          prerequisiteSkillId: linkedPrereqId,
+          triggerErrorType: diagnosis.dominantErrorType,
+          status: 'active',
+          interventionNotes: diagnosis.guidanceAr,
+          preScore: String(masteryMetrics.masteryScore),
+        })
+        .returning();
+
+      remediationTriggered = {
+        id: insertedPlan.id,
+        triggerErrorType: insertedPlan.triggerErrorType,
+        guidanceAr:
+          diagnosis.guidanceAr ||
+          'أنشأ النظام خطة تأسيسية قصيرة لمعالجة هذا النمط من الأخطاء بسهولة.',
+        prerequisiteSkill: linkedPrereqId && primaryPrereq ? primaryPrereq : null,
+      };
+    }
+  }
+
+  // 10. Update learning_sessions record
+  const nextStatus = isCompleted ? 'completed' : 'active';
+  const summaryJson: Record<string, unknown> = {
+    answeredCount,
+    correctCount: sessionCorrectCount,
+    averageScore: sessionAvgScore,
+    targetQuestionCount,
+    ...(verificationPassed !== undefined ? { verificationPassed } : {}),
+    ...(verificationSummaryAr ? { verificationSummaryAr } : {}),
+  };
+
+  await db
+    .update(learningSessions)
+    .set({
+      status: nextStatus,
+      currentDifficulty: nextQuestion ? nextQuestion.difficultyLevel : adaptiveStep.nextDifficulty,
+      summaryJson,
+      completedAt: isCompleted ? now : null,
+    })
+    .where(eq(learningSessions.id, session.id));
+
+  if (isCompleted) {
+    await db.insert(auditLogs).values({
+      organizationId,
+      actorUserId,
+      actorRole,
+      action:
+        sessionType === 'verification'
+          ? 'practice.verification_completed'
+          : 'practice.session_completed',
+      resourceType: 'learning_session',
+      resourceId: String(session.id),
+      metadataJson: {
+        skillCode: skill.skillCode,
+        sessionType,
+        answeredCount,
+        averageScore: sessionAvgScore,
+        verificationStatus: masteryMetrics.verificationStatus,
+        verificationPassed,
+      },
+      ipAddress: ipAddress ?? null,
+    });
+  }
+
+  return {
+    evaluation: {
+      isCorrect: evaluation.isCorrect,
+      scoreAwarded: evaluation.scoreAwarded,
+      detectedErrorType: evaluation.detectedErrorType,
+      feedbackAr: evaluation.feedbackAr,
+      explanation: q.explanation,
+      rationaleCorrect: q.rationaleCorrect,
+      requiresHumanReview: evaluation.requiresHumanReview,
+      rubricBreakdown: evaluation.rubricBreakdown,
+    },
+    adaptiveStep: {
+      previousDifficulty: session.currentDifficulty,
+      nextDifficulty: adaptiveStep.nextDifficulty,
+      direction: adaptiveStep.direction,
+      reasonAr: adaptiveStep.reasonAr,
+    },
+    mastery: {
+      masteryScore: masteryMetrics.masteryScore,
+      confidenceLevel: masteryMetrics.confidenceLevel,
+      attemptsCount: masteryMetrics.attemptsCount,
+      correctCount: masteryMetrics.correctCount,
+      verificationStatus: masteryMetrics.verificationStatus,
+      verifiedNow: masteryMetrics.verifiedNow,
+    },
+    remediationTriggered,
+    session: {
+      id: session.id,
+      organizationId: session.organizationId,
+      studentId: session.studentId,
+      skillId: session.skillId,
+      skillCode: skill.skillCode,
+      skillTitle: skill.title,
+      subjectNameAr,
+      sessionType,
+      status: nextStatus,
+      currentDifficulty: nextQuestion ? nextQuestion.difficultyLevel : adaptiveStep.nextDifficulty,
+      answeredCount,
+      correctCount: sessionCorrectCount,
+      targetQuestionCount,
+      averageScore: sessionAvgScore,
+      verificationPassed,
+      verificationSummaryAr,
+      startedAt: session.startedAt.toISOString(),
+      completedAt: isCompleted ? now.toISOString() : null,
+    },
+    nextQuestion,
+  };
+}
+
+export async function completeSessionEarly(params: {
+  organizationId: number;
+  studentId: number;
+  sessionId: number;
+}): Promise<void> {
+  const { organizationId, studentId, sessionId } = params;
+  await db
+    .update(learningSessions)
+    .set({
+      status: 'completed',
+      completedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(learningSessions.id, sessionId),
+        eq(learningSessions.organizationId, organizationId),
+        eq(learningSessions.studentId, studentId),
+        eq(learningSessions.status, 'active')
+      )
+    );
+}

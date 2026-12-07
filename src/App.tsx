@@ -4,6 +4,8 @@ import { SignInScreen } from './components/auth/SignInScreen.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { InteractiveOnboardingGuide } from './components/onboarding/InteractiveOnboardingGuide.tsx';
 import { OverviewView, type NavSection } from './components/views/OverviewView.tsx';
+import { PracticeHubView } from './components/views/PracticeHubView.tsx';
+import { QuestionBankView } from './components/views/QuestionBankView.tsx';
 import { SkillsMapView } from './components/views/SkillsMapView.tsx';
 import { OrganizationsView } from './components/views/OrganizationsView.tsx';
 import { MembersView } from './components/views/MembersView.tsx';
@@ -16,6 +18,8 @@ function PlatformWorkspace() {
     useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [skillsSubjectFilter, setSkillsSubjectFilter] = useState<string>('all');
+  const [questionsSkillFilter, setQuestionsSkillFilter] = useState<number | undefined>(undefined);
+  const [practiceSkillFilter, setPracticeSkillFilter] = useState<number | undefined>(undefined);
   const [manualOnboardingSignal, setManualOnboardingSignal] = useState(0);
 
   if (loading) {
@@ -66,19 +70,57 @@ function PlatformWorkspace() {
     setManualOnboardingSignal((n) => n + 1);
   };
 
+  const canAccessQuestionBank =
+    activeRole === 'platform_super_admin' ||
+    activeRole === 'academic_supervisor' ||
+    activeRole === 'teacher';
+
+  const canAccessPractice =
+    activeRole === 'student' || activeRole === 'platform_super_admin';
+
   const handleNavigate = (section: NavSection, subjectCode?: string) => {
     if (section === 'skills' && subjectCode) {
       setSkillsSubjectFilter(subjectCode);
     } else if (section === 'skills') {
       setSkillsSubjectFilter('all');
     }
+    if (section === 'questions') {
+      setQuestionsSkillFilter(undefined);
+    }
+    if (section === 'practice') {
+      setPracticeSkillFilter(undefined);
+    }
     setActiveSection(section);
+  };
+
+  const handleOpenSkillQuestions = (skillId: number) => {
+    if (!canAccessQuestionBank) return;
+    setQuestionsSkillFilter(skillId);
+    setActiveSection('questions');
+  };
+
+  const handleStartSkillPractice = (skillId: number) => {
+    if (!canAccessPractice) return;
+    setPracticeSkillFilter(skillId);
+    setActiveSection('practice');
   };
 
   // Guard view rendering strictly against active role permissions (server enforces independently too)
   const renderSection = () => {
+    if (activeSection === 'practice' && canAccessPractice) {
+      return <PracticeHubView initialSkillId={practiceSkillFilter} />;
+    }
     if (activeSection === 'skills') {
-      return <SkillsMapView initialSubjectFilter={skillsSubjectFilter} />;
+      return (
+        <SkillsMapView
+          initialSubjectFilter={skillsSubjectFilter}
+          onOpenSkillQuestions={canAccessQuestionBank ? handleOpenSkillQuestions : undefined}
+          onStartSkillPractice={canAccessPractice ? handleStartSkillPractice : undefined}
+        />
+      );
+    }
+    if (activeSection === 'questions' && canAccessQuestionBank) {
+      return <QuestionBankView initialSkillId={questionsSkillFilter} />;
     }
     if (
       activeSection === 'organizations' &&

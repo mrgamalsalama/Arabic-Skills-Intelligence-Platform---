@@ -16,7 +16,9 @@ import type { OrganizationOverviewDto } from '../../shared/types.ts';
 
 export type NavSection =
   | 'overview'
+  | 'practice'
   | 'skills'
+  | 'questions'
   | 'organizations'
   | 'members'
   | 'classrooms'
@@ -310,13 +312,36 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
       <section className="grid lg:grid-cols-12 gap-6" data-tour-id="role-actions-section">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
           <h2 className="font-display text-base font-semibold text-slate-900 mb-1">
-            المهام المتاحة لدورك في المرحلة الأولى
+            المهام المتاحة لدورك حاليًا
           </h2>
           <p className="text-xs text-slate-500 mb-5">
             جميع الإجراءات التالية مرتبطة مباشرةً بخادم الصلاحيات وقاعدة بيانات PostgreSQL
           </p>
 
           <div className="divide-y divide-slate-100">
+            {(activeRole === 'platform_super_admin' ||
+              activeRole === 'academic_supervisor' ||
+              activeRole === 'teacher') && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    بنك الأسئلة والمراجعة التربوية
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    استعراض الأسئلة المصنّفة بالمهارات، بوابة الاعتماد البشري، وتجربة محرّك التصحيح.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('questions')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>فتح بنك الأسئلة</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {hasPermission(activeRole, 'platform:manage_organizations') && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
@@ -404,17 +429,56 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
-            {(activeRole === 'student' || activeRole === 'parent') && (
+            {activeRole === 'platform_super_admin' && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    مساحة التدريب التكيفي وقياس الإتقان
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    تجربة جلسات التدريب التكيفي، تشخيص الأخطاء، واختبار التحقق المستقل من الإتقان.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('practice')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>فتح التدريب</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {activeRole === 'student' && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    ابدأ تدريبك التكيفي واختبار التحقق من الإتقان
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    تدرّب على مهاراتك اللغوية بصعوبة متدرجة، وراجع التفسير الفوري، وأثبت إتقانك باختبار مستقل.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('practice')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>ابدأ التدريب الآن</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {activeRole === 'parent' && (
               <div className="py-3.5 space-y-2">
                 <div className="text-sm font-semibold text-slate-900">
-                  {activeRole === 'student'
-                    ? 'رحلة الإتقان التدريجي جاهزة للتأسيس'
-                    : 'بوابة متابعة إتقان الأبناء'}
+                  بوابة متابعة إتقان الأبناء
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {activeRole === 'student'
-                    ? 'عند اكتمال خريطة المهارات وبنك الأسئلة في المرحلتين القادمتين، ستظهر هنا خطة تدريبك اليومية، والمهارات المتقنة، والمهارات قيد التعلم، مع تغذية راجعة مشجعة تساعدك على التقدم دون قلق من الأخطاء.'
-                    : 'سيظهر هنا تقرير مبسط يوضح المهارات التي أتقنها أبناؤك بإثبات مستقل، والمهارات التي تحتاج إلى دعم وتأسيس إضافي.'}
+                  سيظهر هنا في المرحلة السادسة تقرير مبسط يوضح المهارات التي أتقنها أبناؤك بإثبات
+                  مستقل، والمهارات التي تحتاج إلى دعم وتأسيس إضافي.
                 </p>
               </div>
             )}

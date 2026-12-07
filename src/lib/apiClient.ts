@@ -1,4 +1,10 @@
 import { auth } from './firebase.ts';
+import type { GradeEvaluationResult } from '../shared/grading.ts';
+import type {
+  MasteryStatus,
+  SessionType,
+  StudentSafeQuestionPayload,
+} from '../shared/mastery.ts';
 import type { OrgRole, UserRole } from '../shared/rbac.ts';
 import type {
   AuditLogDto,
@@ -8,6 +14,11 @@ import type {
   OrgMemberDto,
   OrganizationOverviewDto,
   OrganizationSummaryDto,
+  PracticeDashboardDto,
+  PracticeSessionStateDto,
+  PracticeSubmitResultDto,
+  QuestionDto,
+  QuestionsSummaryDto,
   SkillDetailDto,
   SkillMasteryCriteria,
   SkillSummaryDto,
@@ -248,4 +259,193 @@ export const apiClient = {
         method: 'DELETE',
       }
     ),
+
+  // Phase 3: Question Bank & Deterministic Grading APIs
+  getQuestionsSummary: () =>
+    apiRequest<{ summary: QuestionsSummaryDto; accessLevel: string }>('/api/questions/summary'),
+
+  listQuestions: (filters?: {
+    subject?: string;
+    skillId?: number;
+    type?: string;
+    difficulty?: number;
+    reviewStatus?: string;
+    publishStatus?: string;
+    gradeBand?: string;
+    aiGenerated?: boolean;
+    q?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.subject && filters.subject !== 'all') params.set('subject', filters.subject);
+    if (filters?.skillId) params.set('skillId', String(filters.skillId));
+    if (filters?.type && filters.type !== 'all') params.set('type', filters.type);
+    if (filters?.difficulty) params.set('difficulty', String(filters.difficulty));
+    if (filters?.reviewStatus && filters.reviewStatus !== 'all')
+      params.set('reviewStatus', filters.reviewStatus);
+    if (filters?.publishStatus && filters.publishStatus !== 'all')
+      params.set('publishStatus', filters.publishStatus);
+    if (filters?.gradeBand && filters.gradeBand !== 'all')
+      params.set('gradeBand', filters.gradeBand);
+    if (filters?.aiGenerated !== undefined)
+      params.set('aiGenerated', String(filters.aiGenerated));
+    if (filters?.q?.trim()) params.set('q', filters.q.trim());
+    const qs = params.toString();
+    return apiRequest<{ questions: QuestionDto[]; accessLevel: string }>(
+      `/api/questions${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  getQuestionDetail: (questionId: number) =>
+    apiRequest<{ question: QuestionDto }>(`/api/questions/${questionId}`),
+
+  createQuestion: (input: {
+    skillId: number;
+    questionText: string;
+    questionType: string;
+    difficultyLevel: number;
+    answerKeyJson: Record<string, unknown>;
+    explanation: string;
+    rationaleCorrect?: string | null;
+    commonWrongReasons: string[];
+    expectedErrorType?: string | null;
+    hints: string[];
+    expectedTimeSec: number;
+    gradeBand: string;
+    rubricJson?: Record<string, unknown> | null;
+    aiGenerated: boolean;
+    options: Array<{
+      optionKey: string;
+      optionText: string;
+      isCorrect: boolean;
+      distractorErrorType?: string | null;
+      feedbackText?: string | null;
+      sortOrder?: number;
+    }>;
+  }) =>
+    apiRequest<{ question: QuestionDto }>('/api/questions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateQuestion: (
+    questionId: number,
+    input: {
+      questionText?: string;
+      difficultyLevel?: number;
+      answerKeyJson?: Record<string, unknown>;
+      explanation?: string;
+      rationaleCorrect?: string | null;
+      commonWrongReasons?: string[];
+      expectedErrorType?: string | null;
+      hints?: string[];
+      expectedTimeSec?: number;
+      gradeBand?: string;
+      rubricJson?: Record<string, unknown> | null;
+      options?: Array<{
+        optionKey: string;
+        optionText: string;
+        isCorrect: boolean;
+        distractorErrorType?: string | null;
+        feedbackText?: string | null;
+        sortOrder?: number;
+      }>;
+    }
+  ) =>
+    apiRequest<{ question: QuestionDto }>(`/api/questions/${questionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  reviewQuestion: (
+    questionId: number,
+    input: { reviewStatus?: string; publishStatus?: string }
+  ) =>
+    apiRequest<{ question: QuestionDto }>(`/api/questions/${questionId}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  testGradeQuestion: (questionId: number, submittedAnswer: Record<string, unknown>) =>
+    apiRequest<{ evaluation: GradeEvaluationResult }>(
+      `/api/questions/${questionId}/test-grade`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ submittedAnswer }),
+      }
+    ),
+
+  // Phase 4: Student Adaptive Practice, Error Diagnosis & Verified Mastery APIs
+  getPracticeDashboard: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ dashboard: PracticeDashboardDto }>(`/api/practice/dashboard${qs}`);
+  },
+
+  startPracticeSession: (input: {
+    organizationId?: number | null;
+    skillId: number;
+    sessionType: SessionType;
+  }) =>
+    apiRequest<{
+      session: PracticeSessionStateDto;
+      currentQuestion: StudentSafeQuestionPayload;
+      mastery: {
+        masteryScore: number;
+        confidenceLevel: number;
+        attemptsCount: number;
+        correctCount: number;
+        verificationStatus: MasteryStatus;
+      };
+    }>('/api/practice/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        skillId: input.skillId,
+        sessionType: input.sessionType,
+      }),
+    }),
+
+  requestPracticeHint: (
+    sessionId: number,
+    input: { organizationId?: number | null; questionId: number; hintIndex: number }
+  ) =>
+    apiRequest<{ hintText: string; hintIndex: number; totalHintsCount: number }>(
+      `/api/practice/sessions/${sessionId}/hint`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: input.organizationId ?? undefined,
+          questionId: input.questionId,
+          hintIndex: input.hintIndex,
+        }),
+      }
+    ),
+
+  submitPracticeAnswer: (
+    sessionId: number,
+    input: {
+      organizationId?: number | null;
+      questionId: number;
+      idempotencyKey: string;
+      submittedAnswer: Record<string, unknown>;
+      hintsUsedCount: number;
+      responseTimeMs?: number;
+    }
+  ) =>
+    apiRequest<PracticeSubmitResultDto>(`/api/practice/sessions/${sessionId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        questionId: input.questionId,
+        idempotencyKey: input.idempotencyKey,
+        submittedAnswer: input.submittedAnswer,
+        hintsUsedCount: input.hintsUsedCount,
+        responseTimeMs: input.responseTimeMs,
+      }),
+    }),
+
+  completePracticeSession: (sessionId: number, organizationId?: number | null) =>
+    apiRequest<{ completed: boolean }>(`/api/practice/sessions/${sessionId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({ organizationId: organizationId ?? undefined }),
+    }),
 };

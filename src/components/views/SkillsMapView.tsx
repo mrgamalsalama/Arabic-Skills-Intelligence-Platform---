@@ -26,9 +26,15 @@ import { SkillEditorModal } from '../skills/SkillEditorModal.tsx';
 
 interface SkillsMapViewProps {
   initialSubjectFilter?: string;
+  onOpenSkillQuestions?: (skillId: number) => void;
+  onStartSkillPractice?: (skillId: number) => void;
 }
 
-export function SkillsMapView({ initialSubjectFilter = 'all' }: SkillsMapViewProps) {
+export function SkillsMapView({
+  initialSubjectFilter = 'all',
+  onOpenSkillQuestions,
+  onStartSkillPractice,
+}: SkillsMapViewProps) {
   const { activeRole, subjects } = useAuth();
 
   const canManageSkills = hasPermission(activeRole, 'platform:manage_central_content');
@@ -452,6 +458,8 @@ export function SkillsMapView({ initialSubjectFilter = 'all' }: SkillsMapViewPro
           onSelectSkill={(id) => void handleInspectSkill(id)}
           onEdit={(sk) => setEditorSkill(sk)}
           onUpdated={handleSkillMutated}
+          onOpenSkillQuestions={onOpenSkillQuestions}
+          onStartSkillPractice={onStartSkillPractice}
         />
       )}
 

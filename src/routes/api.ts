@@ -29,6 +29,8 @@ import {
   updateOrganizationSettings,
 } from '../repositories/organizationsRepository.ts';
 import { listActiveSubjects } from '../repositories/subjectsRepository.ts';
+import { practiceRouter } from './practiceRoutes.ts';
+import { questionsRouter } from './questionsRoutes.ts';
 import { skillsRouter } from './skillsRoutes.ts';
 import {
   ALL_ROLES,
@@ -45,6 +47,8 @@ const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 })
 
 apiRouter.use(generalLimiter);
 apiRouter.use('/skills', skillsRouter);
+apiRouter.use('/questions', questionsRouter);
+apiRouter.use('/practice', practiceRouter);
 
 apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'arabic-skills-intelligence-platform' });
