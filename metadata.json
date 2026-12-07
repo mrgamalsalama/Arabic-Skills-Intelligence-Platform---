@@ -1,0 +1,8 @@
+{
+  "name": "منصة المهارات العربية — Arabic Skills Intelligence Platform",
+  "description": "منصة تعليمية عربية متعددة المؤسسات للتدريب التكيفي على مهارات اللغة العربية وقياس الإتقان الحقيقي للصفوف من 1 إلى 12.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

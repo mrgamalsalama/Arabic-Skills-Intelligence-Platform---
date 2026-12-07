@@ -1,0 +1,557 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import {
+  extractClientIp,
+  requireAuth,
+  requirePermission,
+  requirePlatformAdmin,
+  requireTenantAccess,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import { createRateLimiter } from '../middleware/rateLimit.ts';
+import { listAuditLogsForOrg, recordAuditLog } from '../repositories/auditRepository.ts';
+import {
+  getOnboardingProgress,
+  updateOnboardingProgress,
+} from '../repositories/onboardingRepository.ts';
+import {
+  addOrInviteOrganizationMember,
+  createClassroomForOrg,
+  createOrganizationWithAdmin,
+  enrollStudentInClassroom,
+  getOrganizationOverview,
+  getUserOrgMembership,
+  listAllOrganizations,
+  listClassroomsForOrg,
+  listOrganizationMembers,
+  listUserMemberships,
+  updateOrganizationMemberRole,
+  updateOrganizationSettings,
+} from '../repositories/organizationsRepository.ts';
+import { listActiveSubjects } from '../repositories/subjectsRepository.ts';
+import {
+  ALL_ROLES,
+  ORG_ROLES,
+  hasPermission,
+  isValidUserRole,
+  type UserRole,
+} from '../shared/rbac.ts';
+
+const apiRouter = Router();
+
+const generalLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 150 });
+const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+
+apiRouter.use(generalLimiter);
+
+apiRouter.get('/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'arabic-skills-intelligence-platform' });
+});
+
+// Validation schemas
+const createOrgSchema = z.object({
+  name: z.string().trim().min(3, 'اسم المؤسسة يجب أن يكون 3 أحرف على الأقل').max(120),
+  city: z.string().trim().max(80).optional().nullable(),
+  stageSummary: z.string().trim().max(40).optional().nullable(),
+  planCode: z.enum(['school_pilot', 'school_standard', 'school_enterprise']).optional(),
+  seatLimitStudents: z.number().int().min(10).max(50000).optional(),
+  seatLimitTeachers: z.number().int().min(1).max(5000).optional(),
+});
+
+const updateOrgSchema = z.object({
+  name: z.string().trim().min(3).max(120).optional(),
+  city: z.string().trim().max(80).optional().nullable(),
+  stageSummary: z.string().trim().max(40).optional().nullable(),
+  status: z.enum(['active', 'trial', 'suspended']).optional(),
+});
+
+const addMemberSchema = z.object({
+  email: z.string().trim().email('صيغة البريد الإلكتروني غير صحيحة').max(160),
+  fullName: z.string().trim().min(2, 'الاسم الكامل مطلوب').max(120),
+  role: z.enum(ORG_ROLES as [string, ...string[]]),
+  gradeLevel: z.number().int().min(1).max(12).optional(),
+  specialization: z.string().trim().max(100).optional(),
+});
+
+const updateMemberSchema = z.object({
+  role: z.enum(ORG_ROLES as [string, ...string[]]).optional(),
+  status: z.enum(['active', 'invited', 'suspended']).optional(),
+});
+
+const createClassroomSchema = z.object({
+  name: z.string().trim().min(2, 'اسم الفصل مطلوب').max(80),
+  gradeLevel: z.number().int().min(1).max(12),
+  academicYear: z.string().trim().min(4).max(30).default('1447-1448'),
+  teacherId: z.number().int().positive().optional().nullable(),
+});
+
+const enrollStudentSchema = z.object({
+  studentId: z.number().int().positive(),
+});
+
+const updateOnboardingSchema = z.object({
+  organizationId: z.number().int().positive().nullable().optional(),
+  role: z.enum(ALL_ROLES as [string, ...string[]]),
+  lastStep: z.number().int().min(0).max(50).optional(),
+  completed: z.boolean().optional(),
+  skipped: z.boolean().optional(),
+  reset: z.boolean().optional(),
+});
+
+// 1. Authenticated user profile & memberships
+apiRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.authUser!;
+    const memberships = await listUserMemberships(user.id);
+    const allOrganizations =
+      user.platformRole === 'platform_super_admin' ? await listAllOrganizations() : [];
+
+    res.json({
+      user,
+      memberships,
+      allOrganizations,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل بيانات الجلسة.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// 2. Central 8 Arabic Language Domains
+apiRouter.get('/subjects', requireAuth, async (_req: AuthRequest, res) => {
+  try {
+    const subjects = await listActiveSubjects();
+    res.json({ subjects });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل المجالات.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// 3. Organizations (Multi-Tenant management)
+apiRouter.get('/organizations', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.authUser!;
+    if (user.platformRole === 'platform_super_admin') {
+      const organizations = await listAllOrganizations();
+      return res.json({ organizations });
+    }
+    const memberships = await listUserMemberships(user.id);
+    return res.json({
+      organizations: memberships.map((m) => ({
+        id: m.organizationId,
+        name: m.organizationName,
+        slug: m.organizationSlug,
+        schoolCode: m.schoolCode,
+        city: null,
+        stageSummary: '1-12',
+        status: m.status,
+        planCode: m.planCode,
+        seatLimitStudents: 250,
+        seatLimitTeachers: 25,
+        createdAt: new Date().toISOString(),
+      })),
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل المؤسسات.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+apiRouter.post(
+  '/organizations',
+  mutationLimiter,
+  requireAuth,
+  requirePlatformAdmin,
+  async (req: AuthRequest, res) => {
+    const parsed = createOrgSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات المؤسسة غير مكتملة أو غير صالحة.',
+      });
+    }
+
+    try {
+      const created = await createOrganizationWithAdmin({
+        ...parsed.data,
+        creatorUserId: req.authUser!.id,
+        actorRole: req.authUser!.platformRole,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ organization: created });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر إنشاء المؤسسة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// 4. Tenant-Isolated Organization Overview
+apiRouter.get(
+  '/organizations/:orgId/overview',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    try {
+      const overview = await getOrganizationOverview(req.tenant!.organizationId);
+      if (!overview) {
+        return res.status(404).json({ error: 'المؤسسة غير موجودة.' });
+      }
+
+      // Apply least-privilege: hide audit logs from roles without audit permission
+      const canSeeAudit = hasPermission(req.tenant!.role, 'org:view_audit_logs');
+      return res.json({
+        ...overview,
+        recentAuditLogs: canSeeAudit ? overview.recentAuditLogs : [],
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحميل بيانات المؤسسة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/organizations/:orgId',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_settings'),
+  async (req: AuthRequest, res) => {
+    const parsed = updateOrgSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'البيانات المدخلة غير صالحة.',
+      });
+    }
+
+    try {
+      const updated = await updateOrganizationSettings({
+        organizationId: req.tenant!.organizationId,
+        ...parsed.data,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json({ organization: updated });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحديث المؤسسة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// 5. Organization Members (RBAC & User Distribution)
+apiRouter.get(
+  '/organizations/:orgId/members',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    if (
+      !hasPermission(role, 'org:manage_members') &&
+      !hasPermission(role, 'academic:view_all_classrooms')
+    ) {
+      return res.status(403).json({ error: 'لا تملك صلاحية عرض قائمة أعضاء المؤسسة.' });
+    }
+
+    try {
+      const members = await listOrganizationMembers(req.tenant!.organizationId);
+      return res.json({ members });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحميل الأعضاء.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/organizations/:orgId/members',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_members'),
+  async (req: AuthRequest, res) => {
+    const parsed = addMemberSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات العضو غير صالحة.',
+      });
+    }
+
+    try {
+      const member = await addOrInviteOrganizationMember({
+        organizationId: req.tenant!.organizationId,
+        email: parsed.data.email,
+        fullName: parsed.data.fullName,
+        role: parsed.data.role as (typeof ORG_ROLES)[number],
+        gradeLevel: parsed.data.gradeLevel,
+        specialization: parsed.data.specialization,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ member });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر إضافة العضو.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.patch(
+  '/organizations/:orgId/members/:memberId',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_members'),
+  async (req: AuthRequest, res) => {
+    const memberId = Number(req.params.memberId);
+    if (!Number.isInteger(memberId) || memberId <= 0) {
+      return res.status(400).json({ error: 'معرّف العضو غير صالح.' });
+    }
+
+    const parsed = updateMemberSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'بيانات التحديث غير صالحة.' });
+    }
+
+    try {
+      const updated = await updateOrganizationMemberRole({
+        organizationId: req.tenant!.organizationId,
+        memberId,
+        role: parsed.data.role as (typeof ORG_ROLES)[number] | undefined,
+        status: parsed.data.status,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+
+      if (!updated) {
+        return res.status(404).json({ error: 'العضو غير موجود ضمن هذه المؤسسة.' });
+      }
+      return res.json({ member: updated });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحديث بيانات العضو.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// 6. Classrooms & Enrollments (Strict Tenant & Teacher-Scope Isolation)
+apiRouter.get(
+  '/organizations/:orgId/classrooms',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    const canViewAll = hasPermission(role, 'academic:view_all_classrooms');
+    const canViewOwn = hasPermission(role, 'teacher:view_own_classrooms');
+
+    if (!canViewAll && !canViewOwn) {
+      return res.status(403).json({ error: 'لا تملك صلاحية استعراض فصول المؤسسة.' });
+    }
+
+    try {
+      const classrooms = await listClassroomsForOrg({
+        organizationId: req.tenant!.organizationId,
+        onlyForTeacherUserId: canViewAll ? undefined : req.authUser!.id,
+      });
+      return res.json({ classrooms });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحميل الفصول.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/organizations/:orgId/classrooms',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_classrooms'),
+  async (req: AuthRequest, res) => {
+    const parsed = createClassroomSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات الفصل غير صالحة.',
+      });
+    }
+
+    try {
+      const classroom = await createClassroomForOrg({
+        organizationId: req.tenant!.organizationId,
+        ...parsed.data,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ classroom });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر إنشاء الفصل.';
+      return res.status(400).json({ error: message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/organizations/:orgId/classrooms/:classroomId/enroll',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_classrooms'),
+  async (req: AuthRequest, res) => {
+    const classroomId = Number(req.params.classroomId);
+    if (!Number.isInteger(classroomId) || classroomId <= 0) {
+      return res.status(400).json({ error: 'معرّف الفصل غير صالح.' });
+    }
+
+    const parsed = enrollStudentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح.' });
+    }
+
+    try {
+      const enrollment = await enrollStudentInClassroom({
+        organizationId: req.tenant!.organizationId,
+        classroomId,
+        studentId: parsed.data.studentId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ enrollment });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تسكين الطالب في الفصل.';
+      return res.status(400).json({ error: message });
+    }
+  }
+);
+
+// 7. Audit Logs (Tenant-scoped)
+apiRouter.get(
+  '/organizations/:orgId/audit-logs',
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:view_audit_logs'),
+  async (req: AuthRequest, res) => {
+    try {
+      const logs = await listAuditLogsForOrg(req.tenant!.organizationId, 30);
+      return res.json({ logs });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحميل سجل الأحداث.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// 8. First-Time Interactive Onboarding Guide Progress (Persisted in PostgreSQL)
+async function resolveAuthorizedOnboardingScope(
+  req: AuthRequest,
+  organizationId: number | null,
+  requestedRole: UserRole
+): Promise<{ ok: boolean; error?: string }> {
+  const user = req.authUser!;
+  if (user.platformRole === 'platform_super_admin') {
+    return { ok: true };
+  }
+
+  if (requestedRole === 'platform_super_admin') {
+    return { ok: false, error: 'دور غير مصرح به لهذا الحساب.' };
+  }
+
+  if (organizationId === null) {
+    return { ok: false, error: 'يلزم تحديد مؤسسة صالحة لهذا الدور.' };
+  }
+
+  const membership = await getUserOrgMembership(user.id, organizationId);
+  if (!membership || membership.role !== requestedRole) {
+    return { ok: false, error: 'الدور المطلوب لا يطابق صلاحيتك في هذه المؤسسة.' };
+  }
+
+  return { ok: true };
+}
+
+apiRouter.get('/onboarding', requireAuth, async (req: AuthRequest, res) => {
+  const rawRole = String(req.query.role ?? '');
+  if (!isValidUserRole(rawRole)) {
+    return res.status(400).json({ error: 'الدور المحدد غير صالح.' });
+  }
+
+  const rawOrgId = req.query.organizationId;
+  const organizationId =
+    rawOrgId && rawOrgId !== 'null' && rawOrgId !== '' ? Number(rawOrgId) : null;
+
+  if (organizationId !== null && (!Number.isInteger(organizationId) || organizationId <= 0)) {
+    return res.status(400).json({ error: 'معرّف المؤسسة غير صالح.' });
+  }
+
+  try {
+    const authz = await resolveAuthorizedOnboardingScope(req, organizationId, rawRole);
+    if (!authz.ok) {
+      return res.status(403).json({ error: authz.error });
+    }
+
+    const progress = await getOnboardingProgress({
+      userId: req.authUser!.id,
+      organizationId,
+      userRole: rawRole,
+    });
+    return res.json({ progress });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل حالة الدليل التفاعلي.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+apiRouter.put('/onboarding', mutationLimiter, requireAuth, async (req: AuthRequest, res) => {
+  const parsed = updateOnboardingSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'بيانات تحديث الدليل غير صالحة.' });
+  }
+
+  const organizationId = parsed.data.organizationId ?? null;
+  const role = parsed.data.role as UserRole;
+
+  try {
+    const authz = await resolveAuthorizedOnboardingScope(req, organizationId, role);
+    if (!authz.ok) {
+      return res.status(403).json({ error: authz.error });
+    }
+
+    const progress = await updateOnboardingProgress({
+      userId: req.authUser!.id,
+      organizationId,
+      userRole: role,
+      lastStep: parsed.data.lastStep,
+      completed: parsed.data.completed,
+      skipped: parsed.data.skipped,
+      reset: parsed.data.reset,
+    });
+
+    if (parsed.data.completed || parsed.data.skipped || parsed.data.reset) {
+      void recordAuditLog({
+        organizationId,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+        action: parsed.data.reset
+          ? 'onboarding.restarted'
+          : parsed.data.completed
+          ? 'onboarding.completed'
+          : 'onboarding.skipped',
+        resourceType: 'user_onboarding_progress',
+        resourceId: String(req.authUser!.id),
+        metadataJson: { role, lastStep: progress.onboardingLastStep },
+        ipAddress: extractClientIp(req),
+      });
+    }
+
+    return res.json({ progress });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر حفظ حالة الدليل التفاعلي.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+export { apiRouter };

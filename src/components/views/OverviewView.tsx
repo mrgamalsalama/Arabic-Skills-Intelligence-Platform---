@@ -1,0 +1,551 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Building2,
+  GraduationCap,
+  Layers,
+  ShieldCheck,
+  Sparkles,
+  Users,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.tsx';
+import { apiClient } from '../../lib/apiClient.ts';
+import { ROLE_METADATA, hasPermission } from '../../shared/rbac.ts';
+import type { OrganizationOverviewDto } from '../../shared/types.ts';
+
+export type NavSection = 'overview' | 'organizations' | 'members' | 'classrooms' | 'audit';
+
+interface OverviewViewProps {
+  onNavigate: (section: NavSection) => void;
+  onOpenOnboarding: () => void;
+}
+
+export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps) {
+  const { profile, activeOrgId, activeRole, allOrganizations, subjects, refreshSession } =
+    useAuth();
+  const [overview, setOverview] = useState<OrganizationOverviewDto | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Quick pilot school bootstrap form when super admin has zero schools yet
+  const [pilotName, setPilotName] = useState('');
+  const [pilotCity, setPilotCity] = useState('');
+  const [creatingPilot, setCreatingPilot] = useState(false);
+  const [pilotError, setPilotError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeOrgId === null) {
+      setOverview(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    apiClient
+      .getOrganizationOverview(activeOrgId)
+      .then((data) => {
+        if (!cancelled) setOverview(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات المؤسسة.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId]);
+
+  const handleCreateFirstSchool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pilotName.trim()) return;
+    setCreatingPilot(true);
+    setPilotError(null);
+    try {
+      await apiClient.createOrganization({
+        name: pilotName.trim(),
+        city: pilotCity.trim() || undefined,
+        stageSummary: '1-12',
+        planCode: 'school_pilot',
+      });
+      setPilotName('');
+      setPilotCity('');
+      await refreshSession();
+    } catch (err) {
+      setPilotError(err instanceof Error ? err.message : 'تعذّر إنشاء المدرسة.');
+    } finally {
+      setCreatingPilot(false);
+    }
+  };
+
+  const roleInfo = ROLE_METADATA[activeRole];
+  const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
+
+  return (
+    <div className="space-y-8" data-tour-id="main-dashboard">
+      {/* Page Title & Contextual Orientation */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+        <div>
+          <p className="text-xs font-medium text-[#0F5C5C] mb-1">
+            {roleInfo.labelAr}
+            {overview ? ` · ${overview.organization.name} (${overview.organization.schoolCode})` : ''}
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
+            {roleInfo.workspaceTitleAr}
+          </h1>
+          <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">{roleInfo.descriptionAr}</p>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenOnboarding}
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            دليل الاستخدام التفاعلي
+          </button>
+          {hasPermission(activeRole, 'org:manage_members') && activeOrgId !== null && (
+            <button
+              type="button"
+              onClick={() => onNavigate('members')}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              إدارة المعلمين والطلاب
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Empty Tenant State: First-run School Setup */}
+      {activeOrgId === null && (
+        <section className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
+          {isSuperAdmin ? (
+            <div className="max-w-xl">
+              <div className="flex items-center gap-2.5 text-[#0F5C5C] mb-3">
+                <Building2 className="w-5 h-5" />
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  ابدأ بإنشاء أول مدرسة تجريبية في المنصة
+                </h2>
+              </div>
+              <p className="text-sm text-slate-600 leading-relaxed mb-6">
+                بصفتك مدير المنصة العام، يمكنك إنشاء المدرسة الأولى الآن لتفعيل عزل البيانات، وإضافة
+                المعلمين والطلاب، وتجهيز الفصول الدراسية على قاعدة بيانات PostgreSQL الفعلية.
+              </p>
+
+              {pilotError && (
+                <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                  {pilotError}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateFirstSchool} className="space-y-4">
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="pilot-school-name"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      اسم المدرسة أو المؤسسة
+                    </label>
+                    <input
+                      id="pilot-school-name"
+                      type="text"
+                      required
+                      minLength={3}
+                      value={pilotName}
+                      onChange={(e) => setPilotName(e.target.value)}
+                      placeholder="مثال: مدارس البيان الأهلية"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:border-[#0F5C5C]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="pilot-school-city"
+                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                    >
+                      المدينة (اختياري)
+                    </label>
+                    <input
+                      id="pilot-school-city"
+                      type="text"
+                      value={pilotCity}
+                      onChange={(e) => setPilotCity(e.target.value)}
+                      placeholder="مثال: الرياض"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:border-[#0F5C5C]"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingPilot}
+                  className="px-5 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                >
+                  {creatingPilot ? 'جاري الإنشاء...' : 'إنشاء المدرسة وبدء التشغيل'}
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div className="max-w-lg">
+              <h2 className="font-display text-lg font-bold text-slate-900 mb-2">
+                حسابك بانتظار الربط بمدرسة
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                تم تسجيل دخولك بنجاح بحساب <span className="font-mono text-slate-800">{profile?.email}</span>.
+                يرجى التواصل مع مدير مدرستك لإضافتك إلى المدرسة وتحديد دورك (معلم، طالب، مشرف، أو
+                ولي أمر)، وستظهر مساحتك التعليمية هنا تلقائيًا فور إضافتك.
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Error State */}
+      {error && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Live Tenant KPI Strip */}
+      {activeOrgId !== null && (
+        <section data-tour-id="kpi-strip">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              المؤشرات التأسيسية للمؤسسة النشطة
+            </h2>
+            {isSuperAdmin && (
+              <span className="text-xs text-slate-500 tabular-nums">
+                إجمالي المؤسسات في المنصة: {allOrganizations.length}
+              </span>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 bg-white border border-slate-200 rounded-xl p-5 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : overview ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>إجمالي الأعضاء</span>
+                  <Users className="w-4 h-4 text-[#0F5C5C]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                  {overview.counts.totalMembers}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  معلمون: {overview.counts.teachers} · طلاب: {overview.counts.students}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>الفصول الدراسية</span>
+                  <GraduationCap className="w-4 h-4 text-[#0369A1]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                  {overview.counts.classrooms}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  التسكينات النشطة: {overview.counts.enrollments}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>مكملو دليل الاستخدام</span>
+                  <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                  {overview.counts.onboardingCompletedCount}
+                </div>
+                <div className="text-xs text-slate-500 mt-1">
+                  محفوظ في قاعدة البيانات لكل دور
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>الباقة وسعة الطلاب</span>
+                  <Building2 className="w-4 h-4 text-slate-600" />
+                </div>
+                <div className="font-display text-xl font-bold text-slate-900">
+                  {overview.organization.planCode === 'school_pilot'
+                    ? 'تجريبية'
+                    : overview.organization.planCode === 'school_standard'
+                    ? 'قياسية'
+                    : 'مؤسسية'}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  الحد الأقصى: {overview.organization.seatLimitStudents} طالب
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      )}
+
+      {/* Role-Specific Quick Workspace Actions & AI Tutor Readiness */}
+      <section className="grid lg:grid-cols-12 gap-6" data-tour-id="role-actions-section">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6">
+          <h2 className="font-display text-base font-semibold text-slate-900 mb-1">
+            المهام المتاحة لدورك في المرحلة الأولى
+          </h2>
+          <p className="text-xs text-slate-500 mb-5">
+            جميع الإجراءات التالية مرتبطة مباشرةً بخادم الصلاحيات وقاعدة بيانات PostgreSQL
+          </p>
+
+          <div className="divide-y divide-slate-100">
+            {hasPermission(activeRole, 'platform:manage_organizations') && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    إدارة المؤسسات والمدارس والاشتراكات
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    إنشاء مدارس جديدة، ضبط حدود المقاعد، والتنقل المعزول بين المؤسسات.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('organizations')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>فتح الإدارة</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {hasPermission(activeRole, 'org:manage_members') && activeOrgId !== null && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    إدارة المستخدمين والأدوار (RBAC)
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    دعوة المعلمين، الطلاب، المشرفين الأكاديميين، وأولياء الأمور وتعيين صلاحياتهم.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('members')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>إدارة الأعضاء</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {(hasPermission(activeRole, 'org:manage_classrooms') ||
+              hasPermission(activeRole, 'teacher:view_own_classrooms') ||
+              hasPermission(activeRole, 'academic:view_all_classrooms')) &&
+              activeOrgId !== null && (
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      الفصول الدراسية وتوزيع الطلاب
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      عرض الفصول المصرح لك بها، إسناد المعلمين، وتسكين الطلاب ضمن نفس المؤسسة فقط.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('classrooms')}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>عرض الفصول</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+            {hasPermission(activeRole, 'org:view_audit_logs') && activeOrgId !== null && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    سجل الأحداث والمراجعة الأمنية
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    متابعة تغييرات الصلاحيات، عمليات الإنشاء، ومحاولات الوصول المعزولة.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('audit')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>استعراض السجل</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {(activeRole === 'student' || activeRole === 'parent') && (
+              <div className="py-3.5 space-y-2">
+                <div className="text-sm font-semibold text-slate-900">
+                  {activeRole === 'student'
+                    ? 'رحلة الإتقان التدريجي جاهزة للتأسيس'
+                    : 'بوابة متابعة إتقان الأبناء'}
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {activeRole === 'student'
+                    ? 'عند اكتمال خريطة المهارات وبنك الأسئلة في المرحلتين القادمتين، ستظهر هنا خطة تدريبك اليومية، والمهارات المتقنة، والمهارات قيد التعلم، مع تغذية راجعة مشجعة تساعدك على التقدم دون قلق من الأخطاء.'
+                    : 'سيظهر هنا تقرير مبسط يوضح المهارات التي أتقنها أبناؤك بإثبات مستقل، والمهارات التي تحتاج إلى دعم وتأسيس إضافي.'}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Visual Color Taxonomy + AI Tutor & Tracks Orientation */}
+        <div
+          className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between"
+          data-tour-id="ai-tutor-entry"
+        >
+          <div>
+            <div className="flex items-center gap-2 text-[#0F5C5C] mb-2">
+              <Sparkles className="w-4 h-4" />
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                الهوية البصرية لمساحات التعلم والمرشد الذكي
+              </h2>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed mb-4">
+              تميّز المنصة بصريًا بين ست حالات تعليمية بلغة مشجعة لا تُشعر الطالب بالفشل عند الخطأ،
+              مع تخصيص دور المرشد الذكي (Gemini) للتفسير والتوجيه دون التدخل في مفتاح التصحيح أو
+              قرار الإتقان.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              {[
+                { label: 'التعلّم والشرح', color: 'bg-[#0F5C5C]', desc: 'المفاهيم والقواعد' },
+                { label: 'التدريب التكيفي', color: 'bg-[#0369A1]', desc: 'التمارين المتدرجة' },
+                { label: 'الإتقان المتحقق', color: 'bg-[#15803D]', desc: 'ثبات الأداء والتحقق' },
+                { label: 'التأسيس والعلاج', color: 'bg-[#B45309]', desc: 'دعم المهارات السابقة' },
+                { label: 'التقارير والقياس', color: 'bg-slate-700', desc: 'الثقة والأداء' },
+                { label: 'إدارة المحتوى', color: 'bg-slate-500', desc: 'المراجعة والاعتماد' },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="flex items-start gap-2.5 p-2.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80"
+                >
+                  <span className={`w-2.5 h-2.5 rounded-sm mt-1 shrink-0 ${item.color}`} />
+                  <div>
+                    <div className="font-semibold text-slate-800">{item.label}</div>
+                    <div className="text-slate-500">{item.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
+            <span>المرشد الذكي (الخادم فقط)</span>
+            <span>مجدول للتفعيل في المرحلة السابعة</span>
+          </div>
+        </div>
+      </section>
+
+      {/* 8 Core Arabic Domains from PostgreSQL */}
+      <section
+        className="bg-white border border-slate-200 rounded-xl p-6"
+        data-tour-id="skills-map-section"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#0F5C5C]" />
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              المجالات الأساسية الثمانية لخريطة المهارات العربية
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500 tabular-nums">
+            محمّلة من قاعدة البيانات · {subjects.length} مجالات معتمدة
+          </span>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {subjects.map((subject) => (
+            <div
+              key={subject.code}
+              className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/90 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="font-display font-semibold text-sm text-slate-900">
+                    {subject.nameAr}
+                  </span>
+                  <span className="font-mono text-xs font-semibold text-[#0F5C5C] tabular-nums">
+                    {subject.code}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">{subject.description}</p>
+              </div>
+              <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] text-slate-500">
+                بناء المهارات الدقيقة في المرحلة الثانية
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Three Future Integrated Educational Tracks */}
+      <section
+        className="bg-white border border-slate-200 rounded-xl p-6"
+        data-tour-id="tracks-section"
+      >
+        <div className="flex items-center gap-2 mb-4">
+          <Layers className="w-4 h-4 text-[#0F5C5C]" />
+          <h2 className="font-display text-base font-semibold text-slate-900">
+            المسارات التعليمية الثلاثة القابلة للربط بخريطة المهارات
+          </h2>
+        </div>
+        <div className="grid md:grid-cols-3 gap-4 text-sm">
+          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
+            <div className="font-display font-semibold text-slate-900 mb-1">
+              ١. مسار المهارات المصغرة والتدريب المستمر
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              تدريب تكيفي دقيق على مهارات قابلة للقياس مع تحقق مستقل من الإتقان وتوجيه علاجي
+              للمهارات السابقة.
+            </p>
+          </div>
+          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
+            <div className="font-display font-semibold text-slate-900 mb-1">
+              ٢. مسار بناء الملكات اللغوية
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              مقررات منظمة ذات طبيعة تأسيسية وتراكمية محكمة البناء والتدرج، مرتبطة برموز المهارات
+              دون الخلط معها.
+            </p>
+          </div>
+          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
+            <div className="font-display font-semibold text-slate-900 mb-1">
+              ٣. مسار النحو المتدرج (٣ مستويات)
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              بناء نحوي متدرج عبر ثلاثة مستويات منضبطة: تأسيسي، ومتوسط، ومتقدم، قابل للربط
+              بالمتطلبات السابقة.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

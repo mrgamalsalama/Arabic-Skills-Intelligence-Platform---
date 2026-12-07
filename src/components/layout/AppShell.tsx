@@ -1,0 +1,372 @@
+import { useState } from 'react';
+import {
+  Building2,
+  Compass,
+  Eye,
+  GraduationCap,
+  HelpCircle,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Shield,
+  Users,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.tsx';
+import { ALL_ROLES, ROLE_METADATA, hasPermission, type UserRole } from '../../shared/rbac.ts';
+import type { NavSection } from '../views/OverviewView.tsx';
+
+interface AppShellProps {
+  activeSection: NavSection;
+  onSelectSection: (section: NavSection) => void;
+  onReplayOnboarding: () => void;
+  children: React.ReactNode;
+}
+
+const SECTION_TITLES: Record<NavSection, string> = {
+  overview: 'لوحة التحكم',
+  organizations: 'المؤسسات والمدارس',
+  members: 'الأعضاء والصلاحيات',
+  classrooms: 'الفصول الدراسية',
+  audit: 'سجل الأحداث',
+};
+
+export function AppShell({
+  activeSection,
+  onSelectSection,
+  onReplayOnboarding,
+  children,
+}: AppShellProps) {
+  const {
+    profile,
+    memberships,
+    allOrganizations,
+    activeOrgId,
+    activeRole,
+    isPreviewRole,
+    setActiveOrgId,
+    setPreviewRole,
+    logout,
+  } = useAuth();
+
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+
+  const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
+
+  const navItems: Array<{
+    id: NavSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    visible: boolean;
+  }> = [
+    {
+      id: 'overview',
+      label: 'لوحة التحكم',
+      icon: LayoutDashboard,
+      visible: true,
+    },
+    {
+      id: 'organizations',
+      label: isSuperAdmin ? 'المؤسسات والمدارس' : 'إعدادات المؤسسة',
+      icon: Building2,
+      visible:
+        hasPermission(activeRole, 'platform:manage_organizations') ||
+        hasPermission(activeRole, 'org:manage_settings'),
+    },
+    {
+      id: 'members',
+      label: 'الأعضاء والصلاحيات',
+      icon: Users,
+      visible:
+        hasPermission(activeRole, 'org:manage_members') ||
+        hasPermission(activeRole, 'academic:view_all_classrooms'),
+    },
+    {
+      id: 'classrooms',
+      label: 'الفصول الدراسية',
+      icon: GraduationCap,
+      visible:
+        hasPermission(activeRole, 'org:manage_classrooms') ||
+        hasPermission(activeRole, 'academic:view_all_classrooms') ||
+        hasPermission(activeRole, 'teacher:view_own_classrooms'),
+    },
+    {
+      id: 'audit',
+      label: 'سجل الأحداث',
+      icon: Shield,
+      visible: hasPermission(activeRole, 'org:view_audit_logs'),
+    },
+  ];
+
+  const orgOptions = isSuperAdmin
+    ? allOrganizations.map((o) => ({ id: o.id, name: o.name }))
+    : memberships.map((m) => ({ id: m.organizationId, name: m.organizationName }));
+
+  const handleNavClick = (section: NavSection) => {
+    onSelectSection(section);
+    setMobileMenuOpen(false);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F7F9FA] text-slate-900 flex">
+      {/* Desktop RTL Sidebar (Right side in RTL) */}
+      <aside
+        data-tour-id="sidebar-nav"
+        className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border-l border-slate-200 sticky top-0 h-screen"
+      >
+        <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-3 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-[#0F5C5C] text-white flex items-center justify-center font-display font-bold text-sm shrink-0">
+            م
+          </div>
+          <span className="font-display font-bold text-base text-slate-900 truncate">
+            منصة المهارات العربية
+          </span>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="التنقل الرئيسي">
+          {navItems
+            .filter((item) => item.visible)
+            .map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-teal-50 text-[#0F5C5C]'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+        </nav>
+
+        {/* User Footer inside Sidebar */}
+        <div className="p-4 border-t border-slate-200 space-y-3 shrink-0">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-slate-900 truncate">
+              {profile?.fullName}
+            </div>
+            <div className="text-xs text-slate-500 truncate">
+              {ROLE_METADATA[activeRole].labelAr}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>تسجيل الخروج</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col z-50 border-l border-slate-200">
+            <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between">
+              <span className="font-display font-bold text-base text-slate-900">
+                منصة المهارات العربية
+              </span>
+              <button
+                type="button"
+                aria-label="إغلاق القائمة"
+                onClick={() => setMobileMenuOpen(false)}
+                className="p-2 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 p-3 space-y-1">
+              {navItems
+                .filter((item) => item.visible)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNavClick(item.id)}
+                      className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium ${
+                        active
+                          ? 'bg-teal-50 text-[#0F5C5C]'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+            </nav>
+            <div className="p-4 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>تسجيل الخروج</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar (Clean 3-zone SaaS Workspace Header) */}
+        <header
+          data-tour-id="top-header"
+          className="h-16 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30"
+        >
+          {/* Zone 1: Mobile menu button + Contextual Breadcrumb */}
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              aria-label="فتح القائمة"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 -mr-2 text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="text-slate-500 hidden sm:inline whitespace-nowrap">
+                {ROLE_METADATA[activeRole].shortAr}
+              </span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <span className="font-semibold text-slate-900 truncate">
+                {SECTION_TITLES[activeSection]}
+              </span>
+            </div>
+          </div>
+
+          {/* Zone 2: Tenant (Organization) Switcher */}
+          <div className="flex items-center gap-3 shrink-0">
+            {orgOptions.length > 0 && (
+              <div data-tour-id="org-switcher" className="flex items-center gap-2">
+                <label htmlFor="org-select" className="sr-only">
+                  اختيار المؤسسة
+                </label>
+                <select
+                  id="org-select"
+                  value={activeOrgId ?? ''}
+                  onChange={(e) =>
+                    setActiveOrgId(e.target.value ? Number(e.target.value) : null)
+                  }
+                  className="max-w-[180px] sm:max-w-[240px] px-3 py-1.5 text-xs font-medium text-slate-800 bg-[#F7F9FA] border border-slate-300 rounded-lg truncate"
+                >
+                  {orgOptions.map((org) => (
+                    <option key={org.id} value={org.id}>
+                      {org.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Zone 3: Help Menu (Replay Interactive Onboarding + Role Guide Preview for Super Admin) */}
+            <div className="relative" data-tour-id="help-menu">
+              <button
+                type="button"
+                onClick={() => setHelpMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <HelpCircle className="w-4 h-4 text-[#0F5C5C]" />
+                <span>مساعدة</span>
+              </button>
+
+              {helpMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setHelpMenuOpen(false)}
+                  />
+                  <div className="absolute left-0 mt-2 w-64 bg-white border border-slate-200 rounded-xl shadow-lg py-2 z-40">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHelpMenuOpen(false);
+                        onReplayOnboarding();
+                      }}
+                      className="w-full px-4 py-2.5 text-right text-xs font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <Compass className="w-4 h-4 text-[#0F5C5C] shrink-0" />
+                      <span>إعادة عرض دليل الاستخدام</span>
+                    </button>
+
+                    {isSuperAdmin && (
+                      <div className="mt-1 pt-2 border-t border-slate-100">
+                        <div className="px-4 py-1 text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>معاينة واجهة ودليل الأدوار (للمدير)</span>
+                        </div>
+                        {ALL_ROLES.map((r: UserRole) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => {
+                              setPreviewRole(r === 'platform_super_admin' ? null : r);
+                              onSelectSection('overview');
+                              setHelpMenuOpen(false);
+                            }}
+                            className={`w-full px-4 py-1.5 text-right text-xs transition-colors cursor-pointer ${
+                              activeRole === r
+                                ? 'bg-teal-50 text-[#0F5C5C] font-semibold'
+                                : 'text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {ROLE_METADATA[r].labelAr}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Role Preview Notice for Super Admin */}
+        {isPreviewRole && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-8 py-2.5 flex items-center justify-between gap-4 text-xs text-amber-950">
+            <span>
+              أنت تعاين حاليًا واجهة ودليل الاستخدام لدور{' '}
+              <strong>{ROLE_METADATA[activeRole].labelAr}</strong> (للمعاينة والتأكد من تجربة
+              الأدوار).
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewRole(null);
+                onSelectSection('overview');
+              }}
+              className="font-semibold underline hover:text-amber-900 whitespace-nowrap cursor-pointer"
+            >
+              العودة لدور مدير المنصة
+            </button>
+          </div>
+        )}
+
+        {/* Main Viewport */}
+        <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">{children}</main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,645 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+// 1. organizations (Multi-Tenant root entity)
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    slug: text('slug').notNull().unique(),
+    schoolCode: text('school_code').notNull().unique(),
+    city: text('city'),
+    stageSummary: text('stage_summary').default('1-12'),
+    status: text('status').notNull().default('active'), // active | suspended | trial
+    settingsJson: jsonb('settings_json').$type<Record<string, unknown>>().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_organizations_status').on(table.status)]
+);
+
+// 2. users (Synchronized with Firebase Authentication)
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    uid: text('uid').notNull().unique(), // Firebase Auth UID (or pending:<email> before first sign-in)
+    email: text('email').notNull().unique(),
+    fullName: text('full_name').notNull(),
+    avatarUrl: text('avatar_url'),
+    platformRole: text('platform_role').notNull().default('standard'), // standard | platform_super_admin
+    status: text('status').notNull().default('active'), // active | invited | disabled
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_users_email').on(table.email),
+    index('idx_users_platform_role').on(table.platformRole),
+  ]
+);
+
+// 3. organization_members (Tenant membership + Role-Based Access Control)
+export const organizationMembers = pgTable(
+  'organization_members',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(), // organization_admin | academic_supervisor | teacher | student | parent
+    status: text('status').notNull().default('active'), // active | invited | suspended
+    invitedByUserId: integer('invited_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_org_members_org_user').on(table.organizationId, table.userId),
+    index('idx_org_members_org_role').on(table.organizationId, table.role),
+    index('idx_org_members_user').on(table.userId),
+  ]
+);
+
+// 4. students (Tenant-scoped student profiles)
+export const students = pgTable(
+  'students',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memberId: integer('member_id')
+      .notNull()
+      .references(() => organizationMembers.id, { onDelete: 'cascade' }),
+    gradeLevel: integer('grade_level').notNull().default(4), // 1..12
+    studentCode: text('student_code'),
+    guardianUserId: integer('guardian_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    primaryTrack: text('primary_track').notNull().default('micro_skills'), // micro_skills | linguistic_foundations | graded_grammar
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_students_org_user').on(table.organizationId, table.userId),
+    index('idx_students_org_grade').on(table.organizationId, table.gradeLevel),
+  ]
+);
+
+// 5. teachers (Tenant-scoped teacher profiles)
+export const teachers = pgTable(
+  'teachers',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memberId: integer('member_id')
+      .notNull()
+      .references(() => organizationMembers.id, { onDelete: 'cascade' }),
+    specialization: text('specialization').default('اللغة العربية'),
+    employeeCode: text('employee_code'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_teachers_org_user').on(table.organizationId, table.userId),
+    index('idx_teachers_org').on(table.organizationId),
+  ]
+);
+
+// 6. classrooms (Tenant-scoped classes)
+export const classrooms = pgTable(
+  'classrooms',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    gradeLevel: integer('grade_level').notNull(), // 1..12
+    academicYear: text('academic_year').notNull().default('1447-1448'),
+    teacherId: integer('teacher_id').references(() => teachers.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('active'), // active | archived
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_classrooms_org').on(table.organizationId),
+    index('idx_classrooms_org_teacher').on(table.organizationId, table.teacherId),
+  ]
+);
+
+// 7. enrollments (Student <-> Classroom mapping strictly within an organization)
+export const enrollments = pgTable(
+  'enrollments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id')
+      .notNull()
+      .references(() => classrooms.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('active'), // active | withdrawn
+    enrolledAt: timestamp('enrolled_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_enrollments_classroom_student').on(table.classroomId, table.studentId),
+    index('idx_enrollments_org').on(table.organizationId),
+  ]
+);
+
+// 8. subjects (Core Arabic Language Domains: RD, VC, GR, MO, SP, WR, RH, LC)
+export const subjects = pgTable(
+  'subjects',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(), // RD, VC, GR, MO, SP, WR, RH, LC
+    nameAr: text('name_ar').notNull(),
+    nameEn: text('name_en').notNull(),
+    description: text('description').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_subjects_sort').on(table.sortOrder)]
+);
+
+// 9. skills (Central Arabic Skills Map)
+export const skills = pgTable(
+  'skills',
+  {
+    id: serial('id').primaryKey(),
+    subjectId: integer('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'restrict' }),
+    skillCode: text('skill_code').notNull().unique(), // e.g., RD-01-02
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    learningObjectivesJson: jsonb('learning_objectives_json').$type<string[]>().default([]),
+    minGrade: integer('min_grade').notNull().default(1),
+    maxGrade: integer('max_grade').notNull().default(12),
+    cognitiveLevel: text('cognitive_level').notNull().default('comprehension'), // recall | comprehension | application | analysis | synthesis | evaluation
+    difficultyLevelsJson: jsonb('difficulty_levels_json').$type<number[]>().default([1, 2, 3]),
+    masteryCriteriaJson: jsonb('mastery_criteria_json').$type<Record<string, unknown>>().default({}),
+    commonErrorsJson: jsonb('common_errors_json').$type<string[]>().default([]),
+    explanationContent: text('explanation_content'),
+    trackType: text('track_type').notNull().default('micro_skills'), // micro_skills | linguistic_foundations | graded_grammar
+    grammarTier: text('grammar_tier'), // foundational | intermediate | advanced
+    publishStatus: text('publish_status').notNull().default('draft'), // draft | in_review | published | archived
+    version: integer('version').notNull().default(1),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_skills_subject').on(table.subjectId),
+    index('idx_skills_publish').on(table.publishStatus),
+    index('idx_skills_track').on(table.trackType),
+  ]
+);
+
+// 10. skill_prerequisites (Directed prerequisite graph between skills)
+export const skillPrerequisites = pgTable(
+  'skill_prerequisites',
+  {
+    id: serial('id').primaryKey(),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    prerequisiteSkillId: integer('prerequisite_skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    strength: text('strength').notNull().default('required'), // required | recommended
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_skill_prereq_pair').on(table.skillId, table.prerequisiteSkillId),
+    index('idx_skill_prereq_skill').on(table.skillId),
+  ]
+);
+
+// 11. questions (Central + optional org-scoped Question Bank)
+export const questions = pgTable(
+  'questions',
+  {
+    id: serial('id').primaryKey(),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }), // NULL means central shared bank
+    questionText: text('question_text').notNull(),
+    questionType: text('question_type').notNull(), // mcq | true_false | fill_blank | matching | ordering | error_spotting | classification | text_analysis | short_answer | free_writing
+    difficultyLevel: integer('difficulty_level').notNull().default(2), // 1..5
+    answerKeyJson: jsonb('answer_key_json').$type<Record<string, unknown>>().notNull(),
+    explanation: text('explanation').notNull(),
+    rationaleCorrect: text('rationale_correct'),
+    commonWrongReasonsJson: jsonb('common_wrong_reasons_json').$type<string[]>().default([]),
+    expectedErrorType: text('expected_error_type'),
+    hintsJson: jsonb('hints_json').$type<string[]>().default([]),
+    expectedTimeSec: integer('expected_time_sec').notNull().default(45),
+    gradeBand: text('grade_band').notNull().default('4-6'),
+    rubricJson: jsonb('rubric_json').$type<Record<string, unknown>>(),
+    aiGenerated: boolean('ai_generated').notNull().default(false),
+    reviewStatus: text('review_status').notNull().default('pending_review'), // pending_review | approved | needs_revision | rejected
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    publishStatus: text('publish_status').notNull().default('draft'), // draft | published | archived
+    version: integer('version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_questions_skill_diff').on(table.skillId, table.difficultyLevel),
+    index('idx_questions_review_publish').on(table.reviewStatus, table.publishStatus),
+    index('idx_questions_org').on(table.organizationId),
+  ]
+);
+
+// 12. question_options (Structured answer options & distractor diagnostics)
+export const questionOptions = pgTable(
+  'question_options',
+  {
+    id: serial('id').primaryKey(),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'cascade' }),
+    optionKey: text('option_key').notNull(),
+    optionText: text('option_text').notNull(),
+    isCorrect: boolean('is_correct').notNull().default(false),
+    distractorErrorType: text('distractor_error_type'),
+    feedbackText: text('feedback_text'),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [index('idx_question_options_question').on(table.questionId)]
+);
+
+// 13. learning_sessions (Adaptive practice, remediation, verification, enrichment sessions)
+export const learningSessions = pgTable(
+  'learning_sessions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    sessionType: text('session_type').notNull().default('practice'), // practice | remediation | verification | enrichment
+    status: text('status').notNull().default('active'), // active | completed | abandoned
+    currentDifficulty: integer('current_difficulty').notNull().default(2),
+    summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().default({}),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('idx_learning_sessions_org_student').on(table.organizationId, table.studentId),
+    index('idx_learning_sessions_skill').on(table.skillId),
+  ]
+);
+
+// 14. student_responses (Atomic idempotent response log)
+export const studentResponses = pgTable(
+  'student_responses',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => learningSessions.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'restrict' }),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    submittedAnswerJson: jsonb('submitted_answer_json').$type<Record<string, unknown>>().notNull(),
+    isCorrect: boolean('is_correct').notNull(),
+    scoreAwarded: numeric('score_awarded', { precision: 5, scale: 2 }).notNull().default('0'),
+    errorType: text('error_type'),
+    hintsUsedCount: integer('hints_used_count').notNull().default(0),
+    responseTimeMs: integer('response_time_ms'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_student_responses_org_student_skill').on(
+      table.organizationId,
+      table.studentId,
+      table.skillId
+    ),
+    index('idx_student_responses_session').on(table.sessionId),
+  ]
+);
+
+// 15. student_skill_mastery (Mastery Engine state per student & skill)
+export const studentSkillMastery = pgTable(
+  'student_skill_mastery',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    masteryScore: numeric('mastery_score', { precision: 5, scale: 2 }).notNull().default('0'),
+    confidenceLevel: numeric('confidence_level', { precision: 5, scale: 2 }).notNull().default('0'),
+    attemptsCount: integer('attempts_count').notNull().default(0),
+    correctCount: integer('correct_count').notNull().default(0),
+    verificationStatus: text('verification_status').notNull().default('unverified'), // unverified | foundation_needed | in_progress | candidate | verified
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    lastPracticeAt: timestamp('last_practice_at', { withTimezone: true }),
+    nextReviewAt: timestamp('next_review_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_mastery_org_student_skill').on(
+      table.organizationId,
+      table.studentId,
+      table.skillId
+    ),
+    index('idx_mastery_org_status').on(table.organizationId, table.verificationStatus),
+  ]
+);
+
+// 16. remediation_plans (Error diagnosis & targeted intervention tracking)
+export const remediationPlans = pgTable(
+  'remediation_plans',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    prerequisiteSkillId: integer('prerequisite_skill_id').references(() => skills.id, {
+      onDelete: 'set null',
+    }),
+    triggerErrorType: text('trigger_error_type').notNull(),
+    assignedByUserId: integer('assigned_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('active'), // active | in_progress | completed | dismissed
+    interventionNotes: text('intervention_notes'),
+    preScore: numeric('pre_score', { precision: 5, scale: 2 }),
+    postScore: numeric('post_score', { precision: 5, scale: 2 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('idx_remediation_org_student').on(table.organizationId, table.studentId),
+    index('idx_remediation_status').on(table.organizationId, table.status),
+  ]
+);
+
+// 17. assignments (Teacher-assigned skill targets for classrooms)
+export const assignments = pgTable(
+  'assignments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id')
+      .notNull()
+      .references(() => classrooms.id, { onDelete: 'cascade' }),
+    teacherId: integer('teacher_id')
+      .notNull()
+      .references(() => teachers.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'restrict' }),
+    title: text('title').notNull(),
+    instructions: text('instructions'),
+    targetMasteryScore: integer('target_mastery_score').notNull().default(85),
+    dueAt: timestamp('due_at', { withTimezone: true }),
+    status: text('status').notNull().default('active'), // draft | active | closed
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_assignments_org_classroom').on(table.organizationId, table.classroomId),
+    index('idx_assignments_teacher').on(table.teacherId),
+  ]
+);
+
+// 18. assignment_submissions (Student progress against assignments)
+export const assignmentSubmissions = pgTable(
+  'assignment_submissions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    assignmentId: integer('assignment_id')
+      .notNull()
+      .references(() => assignments.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id').references(() => learningSessions.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('not_started'), // not_started | in_progress | submitted | reviewed
+    achievedScore: numeric('achieved_score', { precision: 5, scale: 2 }),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_assignment_submissions_pair').on(table.assignmentId, table.studentId),
+    index('idx_assignment_submissions_org').on(table.organizationId),
+  ]
+);
+
+// 19. ai_feedback (Audited Gemini AI Tutor interactions & quality feedback)
+export const aiFeedback = pgTable(
+  'ai_feedback',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id').references(() => students.id, {
+      onDelete: 'set null',
+    }),
+    skillId: integer('skill_id').references(() => skills.id, { onDelete: 'set null' }),
+    questionId: integer('question_id').references(() => questions.id, {
+      onDelete: 'set null',
+    }),
+    feedbackType: text('feedback_type').notNull(), // hint | explanation | rule_simplification | teacher_summary
+    responseText: text('response_text').notNull(),
+    modelName: text('model_name').notNull(),
+    qualityRating: integer('quality_rating'), // 1..5
+    reportedIssue: text('reported_issue'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ai_feedback_org_user').on(table.organizationId, table.userId),
+    index('idx_ai_feedback_skill').on(table.skillId),
+  ]
+);
+
+// 20. subscriptions (Commercial SaaS plan & limits per organization)
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    planCode: text('plan_code').notNull().default('school_pilot'), // school_pilot | school_standard | school_enterprise
+    status: text('status').notNull().default('active'), // trial | active | past_due | cancelled
+    seatLimitStudents: integer('seat_limit_students').notNull().default(250),
+    seatLimitTeachers: integer('seat_limit_teachers').notNull().default(25),
+    billingCycle: text('billing_cycle').notNull().default('annual'), // monthly | annual
+    startsAt: timestamp('starts_at', { withTimezone: true }).defaultNow().notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_subscriptions_org').on(table.organizationId),
+    index('idx_subscriptions_status').on(table.status),
+  ]
+);
+
+// 21. audit_logs (Security, access control & compliance event trail)
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorRole: text('actor_role').notNull(),
+    action: text('action').notNull(),
+    resourceType: text('resource_type').notNull(),
+    resourceId: text('resource_id'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().default({}),
+    ipAddress: text('ip_address'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_audit_logs_org_created').on(table.organizationId, table.createdAt),
+    index('idx_audit_logs_actor').on(table.actorUserId),
+  ]
+);
+
+// 22. user_onboarding_progress (First-Time Interactive Onboarding Guide state in DB)
+export const userOnboardingProgress = pgTable(
+  'user_onboarding_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    userRole: text('user_role').notNull(), // platform_super_admin | organization_admin | academic_supervisor | teacher | student | parent
+    onboardingCompleted: boolean('onboarding_completed').notNull().default(false),
+    onboardingCompletedAt: timestamp('onboarding_completed_at', { withTimezone: true }),
+    onboardingLastStep: integer('onboarding_last_step').notNull().default(0),
+    onboardingVersion: text('onboarding_version').notNull().default('1.0.0'),
+    onboardingSkipped: boolean('onboarding_skipped').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_onboarding_user_org_role').on(
+      table.userId,
+      table.organizationId,
+      table.userRole
+    ),
+    index('idx_onboarding_user').on(table.userId),
+  ]
+);
+
+// Relations
+export const organizationsRelations = relations(organizations, ({ many, one }) => ({
+  members: many(organizationMembers),
+  classrooms: many(classrooms),
+  subscription: one(subscriptions, {
+    fields: [organizations.id],
+    references: [subscriptions.organizationId],
+  }),
+}));
+
+export const usersRelations = relations(users, ({ many }) => ({
+  memberships: many(organizationMembers),
+  onboardingProgress: many(userOnboardingProgress),
+}));
+
+export const organizationMembersRelations = relations(organizationMembers, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [organizationMembers.organizationId],
+    references: [organizations.id],
+  }),
+  user: one(users, {
+    fields: [organizationMembers.userId],
+    references: [users.id],
+  }),
+}));
+
+export const subjectsRelations = relations(subjects, ({ many }) => ({
+  skills: many(skills),
+}));
+
+export const skillsRelations = relations(skills, ({ one, many }) => ({
+  subject: one(subjects, {
+    fields: [skills.subjectId],
+    references: [subjects.id],
+  }),
+  questions: many(questions),
+}));
