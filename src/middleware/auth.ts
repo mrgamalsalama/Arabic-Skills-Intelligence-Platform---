@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { isTransientDbError } from '../db/index.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { recordAuditLog } from '../repositories/auditRepository.ts';
 import { getUserOrgMembership } from '../repositories/organizationsRepository.ts';
@@ -64,6 +65,11 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     return next();
   } catch (error) {
     console.error('User profile synchronization failed:', error);
+    if (isTransientDbError(error)) {
+      return res.status(503).json({
+        error: 'جاري إعادة الاتصال بقاعدة البيانات، يرجى المحاولة بعد لحظات.',
+      });
+    }
     return res.status(500).json({ error: 'تعذّر مزامنة بيانات الحساب. يرجى المحاولة مجددًا.' });
   }
 }
@@ -136,6 +142,11 @@ export async function requireTenantAccess(
     return next();
   } catch (error) {
     console.error('Tenant access verification error:', error);
+    if (isTransientDbError(error)) {
+      return res.status(503).json({
+        error: 'جاري إعادة الاتصال بقاعدة البيانات، يرجى المحاولة بعد لحظات.',
+      });
+    }
     return res.status(500).json({ error: 'تعذّر التحقق من صلاحيات المؤسسة.' });
   }
 }

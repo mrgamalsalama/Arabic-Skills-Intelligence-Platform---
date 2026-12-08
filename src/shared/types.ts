@@ -329,6 +329,28 @@ export interface PracticeDashboardDto {
   skills: StudentSkillMasteryItemDto[];
   remediationPlans: RemediationPlanDto[];
   recentSessions: RecentLearningSessionDto[];
+  studentAssignments: StudentAssignmentItemDto[];
+}
+
+export interface StudentAssignmentItemDto {
+  assignmentId: number;
+  submissionId: number;
+  classroomId: number;
+  classroomName: string;
+  teacherName: string;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectNameAr: string;
+  title: string;
+  instructions: string | null;
+  targetMasteryScore: number;
+  dueAt: string | null;
+  assignmentStatus: 'draft' | 'active' | 'closed';
+  submissionStatus: 'not_started' | 'in_progress' | 'submitted' | 'reviewed';
+  achievedScore: number | null;
+  submittedAt: string | null;
+  isOverdue: boolean;
 }
 
 export interface PracticeSessionStateDto {
@@ -390,4 +412,203 @@ export interface PracticeSubmitResultDto {
   } | null;
   session: PracticeSessionStateDto;
   nextQuestion: import('./mastery.ts').StudentSafeQuestionPayload | null;
+}
+
+// Phase 5: Teacher Dashboard, Classroom Mastery, Assignments & Remediation DTOs
+export interface TeacherClassroomOptionDto {
+  id: number;
+  name: string;
+  gradeLevel: number;
+  academicYear: string;
+  teacherId: number | null;
+  teacherName: string | null;
+  studentCount: number;
+  activeAssignmentsCount: number;
+}
+
+export interface TeacherStudentProgressRowDto {
+  studentId: number;
+  userId: number;
+  fullName: string;
+  email: string;
+  gradeLevel: number;
+  classroomId: number;
+  classroomName: string;
+  verifiedSkillsCount: number;
+  candidateSkillsCount: number;
+  foundationNeededCount: number;
+  averageMasteryScore: number;
+  totalAttempts: number;
+  overallAccuracy: number;
+  activeRemediationCount: number;
+  overdueAssignmentsCount: number;
+  lastPracticeAt: string | null;
+  dominantErrorType: string | null;
+  attentionLevel: 'needs_intervention' | 'watch' | 'on_track' | 'not_started';
+}
+
+export interface TeacherSkillGapDto {
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  practicedStudentsCount: number;
+  verifiedCount: number;
+  candidateCount: number;
+  inProgressCount: number;
+  foundationNeededCount: number;
+  averageMasteryScore: number;
+  dominantErrorType: string | null;
+  needsGroupIntervention: boolean;
+}
+
+export interface TeacherErrorPatternStatDto {
+  errorType: string;
+  occurrences: number;
+  affectedStudentsCount: number;
+}
+
+export interface TeacherDashboardDto {
+  organizationId: number;
+  scopeMode: 'teacher_own' | 'organization_wide';
+  selectedClassroomId: number | null;
+  classrooms: TeacherClassroomOptionDto[];
+  summary: {
+    classroomsCount: number;
+    studentsCount: number;
+    studentsNeedingIntervention: number;
+    averageMasteryScore: number;
+    verifiedSkillsTotal: number;
+    activeAssignmentsCount: number;
+    assignmentCompletionRate: number;
+    activeRemediationPlansCount: number;
+  };
+  students: TeacherStudentProgressRowDto[];
+  skillGaps: TeacherSkillGapDto[];
+  errorPatterns: TeacherErrorPatternStatDto[];
+}
+
+export interface TeacherStudentDetailDto {
+  student: {
+    studentId: number;
+    fullName: string;
+    email: string;
+    gradeLevel: number;
+    classroomId: number;
+    classroomName: string;
+    attentionLevel: 'needs_intervention' | 'watch' | 'on_track' | 'not_started';
+    averageMasteryScore: number;
+    verifiedSkillsCount: number;
+    totalAttempts: number;
+    overallAccuracy: number;
+  };
+  masteryRecords: Array<{
+    skillId: number;
+    skillCode: string;
+    skillTitle: string;
+    subjectNameAr: string;
+    masteryScore: number;
+    confidenceLevel: number;
+    attemptsCount: number;
+    correctCount: number;
+    verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+    verifiedAt: string | null;
+    lastPracticeAt: string | null;
+  }>;
+  remediationPlans: TeacherRemediationPlanDto[];
+  assignments: Array<{
+    assignmentId: number;
+    title: string;
+    skillCode: string;
+    skillTitle: string;
+    targetMasteryScore: number;
+    dueAt: string | null;
+    submissionStatus: 'not_started' | 'in_progress' | 'submitted' | 'reviewed';
+    achievedScore: number | null;
+    submittedAt: string | null;
+  }>;
+  recentResponses: Array<{
+    id: number;
+    skillCode: string;
+    skillTitle: string;
+    questionText: string;
+    isCorrect: boolean;
+    scoreAwarded: number;
+    errorType: string | null;
+    hintsUsedCount: number;
+    createdAt: string;
+  }>;
+}
+
+export interface AssignmentSummaryDto {
+  id: number;
+  organizationId: number;
+  classroomId: number;
+  classroomName: string;
+  gradeLevel: number;
+  teacherId: number;
+  teacherName: string;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectNameAr: string;
+  title: string;
+  instructions: string | null;
+  targetMasteryScore: number;
+  dueAt: string | null;
+  status: 'draft' | 'active' | 'closed';
+  createdAt: string;
+  counts: {
+    totalStudents: number;
+    notStarted: number;
+    inProgress: number;
+    submitted: number;
+    reviewed: number;
+    completionRate: number;
+    averageScore: number;
+  };
+}
+
+export interface AssignmentSubmissionRowDto {
+  id: number;
+  assignmentId: number;
+  studentId: number;
+  studentName: string;
+  studentEmail: string;
+  status: 'not_started' | 'in_progress' | 'submitted' | 'reviewed';
+  achievedScore: number | null;
+  currentSkillMasteryScore: number;
+  verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+  submittedAt: string | null;
+  reviewedAt: string | null;
+}
+
+export interface AssignmentDetailDto {
+  assignment: AssignmentSummaryDto;
+  submissions: AssignmentSubmissionRowDto[];
+}
+
+export interface TeacherRemediationPlanDto {
+  id: number;
+  organizationId: number;
+  studentId: number;
+  studentName: string;
+  classroomId: number | null;
+  classroomName: string | null;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  prerequisiteSkillId: number | null;
+  prerequisiteSkillCode: string | null;
+  prerequisiteSkillTitle: string | null;
+  triggerErrorType: string;
+  assignedByName: string | null;
+  status: 'active' | 'in_progress' | 'completed' | 'dismissed';
+  interventionNotes: string | null;
+  preScore: number | null;
+  postScore: number | null;
+  currentMasteryScore: number;
+  createdAt: string;
+  completedAt: string | null;
 }

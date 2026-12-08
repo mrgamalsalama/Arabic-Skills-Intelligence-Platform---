@@ -10,6 +10,7 @@ import {
 } from '../src/shared/rbac.ts';
 import { ONBOARDING_TOURS } from '../src/components/onboarding/onboardingConfig.ts';
 import { createRateLimiter } from '../src/middleware/rateLimit.ts';
+import { isTransientDbError, withDbRetry } from '../src/db/index.ts';
 
 test('RBAC: enforces least-privilege permissions across all 6 roles', () => {
   // Platform Super Admin
@@ -159,4 +160,59 @@ test('Rate Limiter: allows up to limit then blocks with HTTP 429', () => {
   assert.equal(passed, 2);
   assert.equal(blockedStatus, 429);
   assert.ok(Number(retryHeader) >= 1);
+});
+
+test('DB Resilience: detects transient PostgreSQL scale-to-zero disconnect errors and ignores permanent errors', () => {
+  assert.equal(isTransientDbError(new Error('Connection terminated unexpectedly')), true);
+  assert.equal(
+    isTransientDbError(
+      new Error('User profile synchronization failed', {
+        cause: new Error('Connection terminated unexpectedly'),
+      })
+    ),
+    true
+  );
+  assert.equal(isTransientDbError({ code: '57P01', message: 'admin shutdown' }), true);
+  assert.equal(isTransientDbError({ code: 'ECONNRESET' }), true);
+
+  // Permanent constraint/validation errors must NOT be classified as transient
+  assert.equal(
+    isTransientDbError({ code: '23505', message: 'duplicate key value violates unique constraint' }),
+    false
+  );
+  assert.equal(isTransientDbError(new Error('Invalid skill id')), false);
+});
+
+test('DB Resilience: withDbRetry recovers from transient disconnects and fails fast on non-transient errors', async () => {
+  let transientAttempts = 0;
+  const recovered = await withDbRetry(
+    async () => {
+      transientAttempts += 1;
+      if (transientAttempts < 3) {
+        throw new Error('Connection terminated unexpectedly');
+      }
+      return 'ok';
+    },
+    { maxAttempts: 3, baseDelayMs: 5 }
+  );
+  assert.equal(recovered, 'ok');
+  assert.equal(transientAttempts, 3);
+
+  let permanentAttempts = 0;
+  await assert.rejects(
+    () =>
+      withDbRetry(
+        async () => {
+          permanentAttempts += 1;
+          const err = new Error('duplicate key value violates unique constraint') as Error & {
+            code?: string;
+          };
+          err.code = '23505';
+          throw err;
+        },
+        { maxAttempts: 3, baseDelayMs: 5 }
+      ),
+    /duplicate key/
+  );
+  assert.equal(permanentAttempts, 1);
 });

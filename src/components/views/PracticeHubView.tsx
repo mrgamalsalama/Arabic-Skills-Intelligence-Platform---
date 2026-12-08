@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
+  ClipboardList,
   Compass,
   Play,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
   type StudentSafeQuestionPayload,
 } from '../../shared/mastery.ts';
 import { ERROR_TYPE_LABELS, type ErrorType } from '../../shared/questions.ts';
+import { SUBMISSION_STATUS_LABELS } from '../../shared/teacherAnalytics.ts';
 import type {
   PracticeDashboardDto,
   PracticeSessionStateDto,
@@ -344,6 +346,85 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                     </div>
                   </div>
                 ))}
+              </div>
+            </section>
+          )}
+
+          {/* Classroom Skill Assignments from Teacher */}
+          {dashboard.studentAssignments && dashboard.studentAssignments.length > 0 && (
+            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-[#0F5C5C]" />
+                  <span>واجباتك المهارية من المعلم ({dashboard.studentAssignments.length})</span>
+                </h2>
+                <span className="text-xs text-slate-500">
+                  يُحتسب التقدّم تلقائيًا عند التدريب على المهارة
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {dashboard.studentAssignments.map((a) => {
+                  const subMeta = SUBMISSION_STATUS_LABELS[a.submissionStatus];
+                  const isDone =
+                    a.submissionStatus === 'submitted' || a.submissionStatus === 'reviewed';
+                  const subTone = isDone
+                    ? 'text-[#15803D]'
+                    : a.isOverdue
+                    ? 'text-[#B45309]'
+                    : 'text-[#0369A1]';
+
+                  return (
+                    <div
+                      key={a.assignmentId}
+                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-slate-500">
+                          <span className="font-mono font-semibold text-[#0F5C5C]">
+                            {a.skillCode}
+                          </span>
+                          <span>·</span>
+                          <span>{a.classroomName}</span>
+                          <span>·</span>
+                          <span>المعلم: {a.teacherName}</span>
+                          <span>·</span>
+                          <span className={`font-semibold ${subTone}`}>
+                            {a.isOverdue ? 'متأخر عن الموعد' : subMeta.labelAr}
+                          </span>
+                        </div>
+                        <div className="font-semibold text-sm text-slate-900">{a.title}</div>
+                        <div className="text-slate-600 tabular-nums">
+                          المهارة: {a.skillTitle} · الهدف: <strong>{a.targetMasteryScore}%</strong>
+                          {a.achievedScore !== null && ` · درجتك الحالية: ${a.achievedScore}%`}
+                          {a.dueAt &&
+                            ` · الاستحقاق: ${new Date(a.dueAt).toLocaleDateString('ar-SA')}`}
+                        </div>
+                        {a.instructions && (
+                          <p className="text-slate-500 leading-relaxed">{a.instructions}</p>
+                        )}
+                      </div>
+
+                      <div className="shrink-0">
+                        {a.assignmentStatus === 'active' && (
+                          <button
+                            type="button"
+                            disabled={startingSkillId !== null}
+                            onClick={() => void handleStartSession(a.skillId, 'practice')}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                              isDone
+                                ? 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
+                                : 'text-white bg-[#0F5C5C] hover:bg-[#0B4747]'
+                            }`}
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>{isDone ? 'مراجعة المهارة' : 'ابدأ واجب المهارة'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}

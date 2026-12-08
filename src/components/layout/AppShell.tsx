@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   BookOpen,
   Building2,
+  ClipboardList,
   Compass,
   Eye,
   FileCheck2,
@@ -28,6 +29,7 @@ interface AppShellProps {
 
 const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
+  teacher: 'لوحة المعلم والواجبات',
   practice: 'التدريب التكيفي',
   skills: 'خريطة المهارات',
   questions: 'بنك الأسئلة',
@@ -71,6 +73,14 @@ export function AppShell({
       label: 'لوحة التحكم',
       icon: LayoutDashboard,
       visible: true,
+    },
+    {
+      id: 'teacher',
+      label: 'لوحة المعلم والواجبات',
+      icon: ClipboardList,
+      visible:
+        hasPermission(activeRole, 'teacher:view_own_classrooms') ||
+        hasPermission(activeRole, 'academic:view_all_classrooms'),
     },
     {
       id: 'practice',

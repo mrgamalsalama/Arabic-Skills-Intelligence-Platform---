@@ -1,5 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, withDbRetry } from '../db/index.ts';
 import {
   auditLogs,
   classrooms,
@@ -39,14 +39,16 @@ function generateSchoolCode(): string {
 
 export async function listAllOrganizations(): Promise<OrganizationSummaryDto[]> {
   try {
-    const rows = await db
-      .select({
-        org: organizations,
-        sub: subscriptions,
-      })
-      .from(organizations)
-      .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
-      .orderBy(desc(organizations.createdAt));
+    const rows = await withDbRetry(() =>
+      db
+        .select({
+          org: organizations,
+          sub: subscriptions,
+        })
+        .from(organizations)
+        .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
+        .orderBy(desc(organizations.createdAt))
+    );
 
     return rows.map(({ org, sub }) => ({
       id: org.id,
@@ -69,17 +71,19 @@ export async function listAllOrganizations(): Promise<OrganizationSummaryDto[]> 
 
 export async function listUserMemberships(userId: number): Promise<MembershipDto[]> {
   try {
-    const rows = await db
-      .select({
-        member: organizationMembers,
-        org: organizations,
-        sub: subscriptions,
-      })
-      .from(organizationMembers)
-      .innerJoin(organizations, eq(organizationMembers.organizationId, organizations.id))
-      .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
-      .where(eq(organizationMembers.userId, userId))
-      .orderBy(desc(organizationMembers.createdAt));
+    const rows = await withDbRetry(() =>
+      db
+        .select({
+          member: organizationMembers,
+          org: organizations,
+          sub: subscriptions,
+        })
+        .from(organizationMembers)
+        .innerJoin(organizations, eq(organizationMembers.organizationId, organizations.id))
+        .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
+        .where(eq(organizationMembers.userId, userId))
+        .orderBy(desc(organizationMembers.createdAt))
+    );
 
     return rows.map(({ member, org, sub }) => ({
       memberId: member.id,
@@ -99,17 +103,19 @@ export async function listUserMemberships(userId: number): Promise<MembershipDto
 
 export async function getUserOrgMembership(userId: number, organizationId: number) {
   try {
-    const rows = await db
-      .select()
-      .from(organizationMembers)
-      .where(
-        and(
-          eq(organizationMembers.userId, userId),
-          eq(organizationMembers.organizationId, organizationId),
-          eq(organizationMembers.status, 'active')
+    const rows = await withDbRetry(() =>
+      db
+        .select()
+        .from(organizationMembers)
+        .where(
+          and(
+            eq(organizationMembers.userId, userId),
+            eq(organizationMembers.organizationId, organizationId),
+            eq(organizationMembers.status, 'active')
+          )
         )
-      )
-      .limit(1);
+        .limit(1)
+    );
     return rows[0] ?? null;
   } catch (error) {
     console.error('Failed to fetch org membership:', error);

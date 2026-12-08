@@ -32,6 +32,7 @@ import { listActiveSubjects } from '../repositories/subjectsRepository.ts';
 import { practiceRouter } from './practiceRoutes.ts';
 import { questionsRouter } from './questionsRoutes.ts';
 import { skillsRouter } from './skillsRoutes.ts';
+import { teacherRouter } from './teacherRoutes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
@@ -49,6 +50,7 @@ apiRouter.use(generalLimiter);
 apiRouter.use('/skills', skillsRouter);
 apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/practice', practiceRouter);
+apiRouter.use('/organizations/:orgId', teacherRouter);
 
 apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'arabic-skills-intelligence-platform' });

@@ -7,6 +7,8 @@ import type {
 } from '../shared/mastery.ts';
 import type { OrgRole, UserRole } from '../shared/rbac.ts';
 import type {
+  AssignmentDetailDto,
+  AssignmentSummaryDto,
   AuditLogDto,
   ClassroomDto,
   MeResponseDto,
@@ -24,6 +26,9 @@ import type {
   SkillSummaryDto,
   SkillsDomainSummaryDto,
   SubjectDto,
+  TeacherDashboardDto,
+  TeacherRemediationPlanDto,
+  TeacherStudentDetailDto,
 } from '../shared/types.ts';
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -38,21 +43,44 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
 }
 
-async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = await getAuthHeaders();
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      ...headers,
-      ...(init.headers as Record<string, string> | undefined),
-    },
-  });
+const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.error || 'حدث خطأ غير متوقع أثناء الاتصال بالخادم.');
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isSafeRead = method === 'GET';
+  const maxAttempts = isSafeRead ? 3 : 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const headers = await getAuthHeaders();
+    let response: Response;
+    try {
+      response = await fetch(path, {
+        ...init,
+        headers: {
+          ...headers,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+      });
+    } catch (networkErr) {
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        continue;
+      }
+      throw networkErr;
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (isSafeRead && attempt < maxAttempts && RETRYABLE_GET_STATUSES.has(response.status)) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        continue;
+      }
+      throw new Error(payload.error || 'حدث خطأ غير متوقع أثناء الاتصال بالخادم.');
+    }
+    return payload as T;
   }
-  return payload as T;
+
+  throw new Error('حدث خطأ غير متوقع أثناء الاتصال بالخادم.');
 }
 
 export const apiClient = {
@@ -448,4 +476,124 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ organizationId: organizationId ?? undefined }),
     }),
+
+  // Phase 5: Teacher Dashboard, Classroom Mastery, Assignments & Remediation APIs
+  getTeacherDashboard: (orgId: number, classroomId?: number | null) => {
+    const qs = classroomId ? `?classroomId=${classroomId}` : '';
+    return apiRequest<{ dashboard: TeacherDashboardDto }>(
+      `/api/organizations/${orgId}/teacher/dashboard${qs}`
+    );
+  },
+
+  getTeacherStudentDetail: (orgId: number, classroomId: number, studentId: number) =>
+    apiRequest<{ detail: TeacherStudentDetailDto }>(
+      `/api/organizations/${orgId}/teacher/classrooms/${classroomId}/students/${studentId}`
+    ),
+
+  listAssignments: (orgId: number, filters?: { classroomId?: number | null; status?: string }) => {
+    const params = new URLSearchParams();
+    if (filters?.classroomId) params.set('classroomId', String(filters.classroomId));
+    if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+    const qs = params.toString();
+    return apiRequest<{ assignments: AssignmentSummaryDto[] }>(
+      `/api/organizations/${orgId}/assignments${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  createAssignment: (
+    orgId: number,
+    input: {
+      classroomId: number;
+      skillId: number;
+      title: string;
+      instructions?: string | null;
+      targetMasteryScore: number;
+      dueAt?: string | null;
+      status: 'draft' | 'active';
+    }
+  ) =>
+    apiRequest<{ assignment: AssignmentSummaryDto }>(`/api/organizations/${orgId}/assignments`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateAssignment: (
+    orgId: number,
+    assignmentId: number,
+    input: {
+      title?: string;
+      instructions?: string | null;
+      targetMasteryScore?: number;
+      dueAt?: string | null;
+      status?: 'draft' | 'active' | 'closed';
+    }
+  ) =>
+    apiRequest<{ assignment: AssignmentSummaryDto }>(
+      `/api/organizations/${orgId}/assignments/${assignmentId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  getAssignmentDetail: (orgId: number, assignmentId: number) =>
+    apiRequest<AssignmentDetailDto>(
+      `/api/organizations/${orgId}/assignments/${assignmentId}/submissions`
+    ),
+
+  markAssignmentSubmissionReviewed: (
+    orgId: number,
+    assignmentId: number,
+    submissionId: number
+  ) =>
+    apiRequest<{ reviewed: boolean }>(
+      `/api/organizations/${orgId}/assignments/${assignmentId}/submissions/${submissionId}`,
+      {
+        method: 'PATCH',
+      }
+    ),
+
+  listRemediationPlans: (
+    orgId: number,
+    filters?: { classroomId?: number | null; status?: string }
+  ) => {
+    const params = new URLSearchParams();
+    if (filters?.classroomId) params.set('classroomId', String(filters.classroomId));
+    if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+    const qs = params.toString();
+    return apiRequest<{ plans: TeacherRemediationPlanDto[] }>(
+      `/api/organizations/${orgId}/remediation${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  createRemediationPlan: (
+    orgId: number,
+    input: {
+      studentId: number;
+      skillId: number;
+      prerequisiteSkillId?: number | null;
+      triggerErrorType: string;
+      interventionNotes?: string | null;
+    }
+  ) =>
+    apiRequest<{ plan: TeacherRemediationPlanDto }>(`/api/organizations/${orgId}/remediation`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateRemediationPlan: (
+    orgId: number,
+    planId: number,
+    input: {
+      status?: 'active' | 'in_progress' | 'completed' | 'dismissed';
+      interventionNotes?: string | null;
+    }
+  ) =>
+    apiRequest<{ plan: TeacherRemediationPlanDto }>(
+      `/api/organizations/${orgId}/remediation/${planId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    ),
 };

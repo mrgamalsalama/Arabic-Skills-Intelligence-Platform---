@@ -11,6 +11,7 @@ import { OrganizationsView } from './components/views/OrganizationsView.tsx';
 import { MembersView } from './components/views/MembersView.tsx';
 import { ClassroomsView } from './components/views/ClassroomsView.tsx';
 import { AuditLogsView } from './components/views/AuditLogsView.tsx';
+import { TeacherWorkspaceView } from './components/views/TeacherWorkspaceView.tsx';
 import { hasPermission } from './shared/rbac.ts';
 
 function PlatformWorkspace() {
@@ -107,6 +108,13 @@ function PlatformWorkspace() {
 
   // Guard view rendering strictly against active role permissions (server enforces independently too)
   const renderSection = () => {
+    if (
+      activeSection === 'teacher' &&
+      (hasPermission(activeRole, 'teacher:view_own_classrooms') ||
+        hasPermission(activeRole, 'academic:view_all_classrooms'))
+    ) {
+      return <TeacherWorkspaceView onNavigate={(sec) => handleNavigate(sec)} />;
+    }
     if (activeSection === 'practice' && canAccessPractice) {
       return <PracticeHubView initialSkillId={practiceSkillFilter} />;
     }

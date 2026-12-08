@@ -1,7 +1,11 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, withDbRetry } from '../db/index.ts';
 import {
+  assignments,
+  assignmentSubmissions,
   auditLogs,
+  classrooms,
+  enrollments,
   learningSessions,
   organizationMembers,
   questionOptions,
@@ -13,6 +17,8 @@ import {
   studentSkillMastery,
   students,
   subjects,
+  teachers,
+  users,
 } from '../db/schema.ts';
 import { evaluateStudentResponse, type QuestionRubric } from '../shared/grading.ts';
 import {
@@ -27,6 +33,11 @@ import {
   type StudentSafeQuestionPayload,
 } from '../shared/mastery.ts';
 import type { QuestionType } from '../shared/questions.ts';
+import {
+  computeAssignmentSubmissionUpdate,
+  type AssignmentStatus,
+  type SubmissionStatus,
+} from '../shared/teacherAnalytics.ts';
 import type {
   PracticeDashboardDto,
   PracticeSessionStateDto,
@@ -34,6 +45,7 @@ import type {
   RecentLearningSessionDto,
   RemediationPlanDto,
   SkillMasteryCriteria,
+  StudentAssignmentItemDto,
   StudentSkillMasteryItemDto,
 } from '../shared/types.ts';
 
@@ -283,6 +295,111 @@ export async function getStudentPracticeDashboard(params: {
           .limit(8),
       ]);
 
+    // Phase 5: Load active/closed assignments for the student's enrolled classrooms
+    const studentEnrollments = await withDbRetry(() =>
+      db
+        .select({ classroomId: enrollments.classroomId })
+        .from(enrollments)
+        .where(
+          and(
+            eq(enrollments.organizationId, organizationId),
+            eq(enrollments.studentId, studentId),
+            eq(enrollments.status, 'active')
+          )
+        )
+    );
+    const enrolledClassroomIds = studentEnrollments.map((e) => e.classroomId);
+    let studentAssignments: StudentAssignmentItemDto[] = [];
+
+    if (enrolledClassroomIds.length > 0) {
+      const classroomAssignRows = await withDbRetry(() =>
+        db
+          .select({
+            assignment: assignments,
+            classroomName: classrooms.name,
+            teacherName: users.fullName,
+            skillCode: skills.skillCode,
+            skillTitle: skills.title,
+            subjectNameAr: subjects.nameAr,
+          })
+          .from(assignments)
+          .innerJoin(classrooms, eq(assignments.classroomId, classrooms.id))
+          .innerJoin(teachers, eq(assignments.teacherId, teachers.id))
+          .innerJoin(users, eq(teachers.userId, users.id))
+          .innerJoin(skills, eq(assignments.skillId, skills.id))
+          .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+          .where(
+            and(
+              eq(assignments.organizationId, organizationId),
+              inArray(assignments.classroomId, enrolledClassroomIds),
+              inArray(assignments.status, ['active', 'closed'])
+            )
+          )
+          .orderBy(desc(assignments.createdAt))
+      );
+
+      if (classroomAssignRows.length > 0) {
+        const aIds = classroomAssignRows.map((r) => r.assignment.id);
+        await db
+          .insert(assignmentSubmissions)
+          .values(
+            aIds.map((assignmentId) => ({
+              organizationId,
+              assignmentId,
+              studentId,
+              status: 'not_started',
+            }))
+          )
+          .onConflictDoNothing();
+
+        const subRows = await db
+          .select()
+          .from(assignmentSubmissions)
+          .where(
+            and(
+              eq(assignmentSubmissions.organizationId, organizationId),
+              eq(assignmentSubmissions.studentId, studentId),
+              inArray(assignmentSubmissions.assignmentId, aIds)
+            )
+          );
+        const subMap = new Map(subRows.map((s) => [s.assignmentId, s]));
+        const nowMs = Date.now();
+
+        studentAssignments = classroomAssignRows.map((r) => {
+          const sub = subMap.get(r.assignment.id);
+          const subStatus = (sub?.status as SubmissionStatus) ?? 'not_started';
+          const isOverdue = Boolean(
+            r.assignment.status === 'active' &&
+              r.assignment.dueAt &&
+              r.assignment.dueAt.getTime() < nowMs &&
+              subStatus !== 'submitted' &&
+              subStatus !== 'reviewed'
+          );
+
+          return {
+            assignmentId: r.assignment.id,
+            submissionId: sub?.id ?? 0,
+            classroomId: r.assignment.classroomId,
+            classroomName: r.classroomName,
+            teacherName: r.teacherName,
+            skillId: r.assignment.skillId,
+            skillCode: r.skillCode,
+            skillTitle: r.skillTitle,
+            subjectNameAr: r.subjectNameAr,
+            title: r.assignment.title,
+            instructions: r.assignment.instructions,
+            targetMasteryScore: r.assignment.targetMasteryScore,
+            dueAt: r.assignment.dueAt ? r.assignment.dueAt.toISOString() : null,
+            assignmentStatus: r.assignment.status as AssignmentStatus,
+            submissionStatus: subStatus,
+            achievedScore: sub?.achievedScore ? Math.round(Number(sub.achievedScore)) : null,
+            submittedAt: sub?.submittedAt ? sub.submittedAt.toISOString() : null,
+            isOverdue,
+          };
+        });
+      }
+    }
+
     const qCountMap = new Map(questionCounts.map((r) => [r.skillId, r.count]));
     const masteryMap = new Map(masteryRows.map((m) => [m.skillId, m]));
     const skillLookup = new Map(publishedSkills.map((s) => [s.skill.id, s.skill]));
@@ -416,6 +533,24 @@ export async function getStudentPracticeDashboard(params: {
       }
     }
     if (!recommendedAction) {
+      const pendingAssignment = studentAssignments.find(
+        (a) =>
+          a.assignmentStatus === 'active' &&
+          a.submissionStatus !== 'submitted' &&
+          a.submissionStatus !== 'reviewed' &&
+          (qCountMap.get(a.skillId) ?? 0) > 0
+      );
+      if (pendingAssignment) {
+        recommendedAction = {
+          skillId: pendingAssignment.skillId,
+          skillCode: pendingAssignment.skillCode,
+          skillTitle: pendingAssignment.skillTitle,
+          sessionType: 'practice',
+          reasonAr: `لديك واجب مهاري نشط من المعلم «${pendingAssignment.teacherName}»: ${pendingAssignment.title} (الهدف ${pendingAssignment.targetMasteryScore}%).`,
+        };
+      }
+    }
+    if (!recommendedAction) {
       const nextSkill =
         skillItems.find(
           (s) => s.verificationStatus === 'in_progress' && s.publishedQuestionCount >= 1
@@ -456,6 +591,7 @@ export async function getStudentPracticeDashboard(params: {
       skills: skillItems,
       remediationPlans: remediationDtos,
       recentSessions,
+      studentAssignments,
     };
   } catch (error) {
     console.error('Failed to load student practice dashboard:', error);
@@ -1091,6 +1227,81 @@ export async function submitSessionAnswer(params: {
       completedAt: isCompleted ? now : null,
     })
     .where(eq(learningSessions.id, session.id));
+
+  // 10b. Phase 5: Automatically synchronize any active classroom assignments matching this skill
+  const studentClassroomRows = await db
+    .select({ classroomId: enrollments.classroomId })
+    .from(enrollments)
+    .where(
+      and(
+        eq(enrollments.organizationId, organizationId),
+        eq(enrollments.studentId, studentId),
+        eq(enrollments.status, 'active')
+      )
+    );
+
+  if (studentClassroomRows.length > 0) {
+    const matchingAssignments = await db
+      .select({
+        id: assignments.id,
+        targetMasteryScore: assignments.targetMasteryScore,
+      })
+      .from(assignments)
+      .where(
+        and(
+          eq(assignments.organizationId, organizationId),
+          eq(assignments.skillId, skill.id),
+          eq(assignments.status, 'active'),
+          inArray(
+            assignments.classroomId,
+            studentClassroomRows.map((c) => c.classroomId)
+          )
+        )
+      );
+
+    for (const assign of matchingAssignments) {
+      const [existingSub] = await db
+        .select()
+        .from(assignmentSubmissions)
+        .where(
+          and(
+            eq(assignmentSubmissions.assignmentId, assign.id),
+            eq(assignmentSubmissions.studentId, studentId)
+          )
+        )
+        .limit(1);
+
+      const syncResult = computeAssignmentSubmissionUpdate({
+        currentStatus: (existingSub?.status as SubmissionStatus) ?? 'not_started',
+        previousBestScore: existingSub?.achievedScore ? Number(existingSub.achievedScore) : null,
+        targetMasteryScore: assign.targetMasteryScore,
+        sessionAverageScore: sessionAvgScore,
+        skillMasteryScore: masteryMetrics.masteryScore,
+        sessionCompleted: isCompleted,
+      });
+
+      await db
+        .insert(assignmentSubmissions)
+        .values({
+          organizationId,
+          assignmentId: assign.id,
+          studentId,
+          sessionId: session.id,
+          status: syncResult.nextStatus,
+          achievedScore: String(syncResult.achievedScore),
+          submittedAt: syncResult.shouldStampSubmittedAt ? now : null,
+        })
+        .onConflictDoUpdate({
+          target: [assignmentSubmissions.assignmentId, assignmentSubmissions.studentId],
+          set: {
+            sessionId: session.id,
+            status: syncResult.nextStatus,
+            achievedScore: String(syncResult.achievedScore),
+            ...(syncResult.shouldStampSubmittedAt ? { submittedAt: now } : {}),
+          },
+        });
+    }
+  }
 
   if (isCompleted) {
     await db.insert(auditLogs).values({

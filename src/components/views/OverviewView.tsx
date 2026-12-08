@@ -16,6 +16,7 @@ import type { OrganizationOverviewDto } from '../../shared/types.ts';
 
 export type NavSection =
   | 'overview'
+  | 'teacher'
   | 'practice'
   | 'skills'
   | 'questions'
@@ -319,6 +320,29 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           </p>
 
           <div className="divide-y divide-slate-100">
+            {(hasPermission(activeRole, 'teacher:view_own_classrooms') ||
+              hasPermission(activeRole, 'academic:view_all_classrooms')) &&
+              activeOrgId !== null && (
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      لوحة المعلم، ومتابعة الفصول، والواجبات المهارية
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      مصفوفة إتقان الفصل، تشخيص أنماط الأخطاء، إسناد الواجبات المهارية، وإدارة الخطط العلاجية.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('teacher')}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>فتح لوحة المعلم</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
             {(activeRole === 'platform_super_admin' ||
               activeRole === 'academic_supervisor' ||
               activeRole === 'teacher') && (
