@@ -11,11 +11,13 @@ import type {
   AssignmentSummaryDto,
   AuditLogDto,
   ClassroomDto,
+  ExecutiveReportDto,
   MeResponseDto,
   OnboardingProgressDto,
   OrgMemberDto,
   OrganizationOverviewDto,
   OrganizationSummaryDto,
+  ParentPortalDashboardDto,
   PracticeDashboardDto,
   PracticeSessionStateDto,
   PracticeSubmitResultDto,
@@ -596,4 +598,25 @@ export const apiClient = {
         body: JSON.stringify(input),
       }
     ),
+
+  // Phase 6: Guardian Linking, Parent Portal & Executive Reports APIs
+  assignStudentGuardian: (orgId: number, studentId: number, guardianUserId: number | null) =>
+    apiRequest<{
+      link: { studentId: number; guardianUserId: number | null; guardianName: string | null };
+    }>(`/api/organizations/${orgId}/students/${studentId}/guardian`, {
+      method: 'PATCH',
+      body: JSON.stringify({ guardianUserId }),
+    }),
+
+  getParentPortalDashboard: (orgId: number) =>
+    apiRequest<{ dashboard: ParentPortalDashboardDto }>(
+      `/api/organizations/${orgId}/parent/dashboard`
+    ),
+
+  getExecutiveReport: (orgId: number, gradeBand: 'all' | '1-3' | '4-6' | '7-9' | '10-12' = 'all') => {
+    const qs = gradeBand !== 'all' ? `?gradeBand=${encodeURIComponent(gradeBand)}` : '';
+    return apiRequest<{ report: ExecutiveReportDto }>(
+      `/api/organizations/${orgId}/reports/executive${qs}`
+    );
+  },
 };

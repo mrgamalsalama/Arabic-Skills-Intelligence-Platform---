@@ -373,31 +373,35 @@ export async function getOrganizationOverview(
 
 export async function listOrganizationMembers(organizationId: number): Promise<OrgMemberDto[]> {
   try {
-    const rows = await db
-      .select({
-        member: organizationMembers,
-        user: users,
-        student: students,
-        teacher: teachers,
-      })
-      .from(organizationMembers)
-      .innerJoin(users, eq(organizationMembers.userId, users.id))
-      .leftJoin(
-        students,
-        and(
-          eq(students.userId, users.id),
-          eq(students.organizationId, organizationId)
+    const rows = await withDbRetry(() =>
+      db
+        .select({
+          member: organizationMembers,
+          user: users,
+          student: students,
+          teacher: teachers,
+        })
+        .from(organizationMembers)
+        .innerJoin(users, eq(organizationMembers.userId, users.id))
+        .leftJoin(
+          students,
+          and(
+            eq(students.userId, users.id),
+            eq(students.organizationId, organizationId)
+          )
         )
-      )
-      .leftJoin(
-        teachers,
-        and(
-          eq(teachers.userId, users.id),
-          eq(teachers.organizationId, organizationId)
+        .leftJoin(
+          teachers,
+          and(
+            eq(teachers.userId, users.id),
+            eq(teachers.organizationId, organizationId)
+          )
         )
-      )
-      .where(eq(organizationMembers.organizationId, organizationId))
-      .orderBy(desc(organizationMembers.createdAt));
+        .where(eq(organizationMembers.organizationId, organizationId))
+        .orderBy(desc(organizationMembers.createdAt))
+    );
+
+    const userNameById = new Map(rows.map((r) => [r.user.id, r.user.fullName]));
 
     return rows.map(({ member, user, student, teacher }) => ({
       memberId: member.id,
@@ -409,6 +413,10 @@ export async function listOrganizationMembers(organizationId: number): Promise<O
       joinedAt: member.joinedAt.toISOString(),
       gradeLevel: student?.gradeLevel ?? null,
       studentId: student?.id ?? null,
+      guardianUserId: student?.guardianUserId ?? null,
+      guardianName: student?.guardianUserId
+        ? userNameById.get(student.guardianUserId) ?? null
+        : null,
       teacherId: teacher?.id ?? null,
       specialization: teacher?.specialization ?? null,
     }));
@@ -876,5 +884,97 @@ export async function enrollStudentInClassroom(params: {
       throw error;
     }
     throw new Error('تعذّر تسكين الطالب في الفصل.', { cause: error });
+  }
+}
+
+export async function assignStudentGuardian(params: {
+  organizationId: number;
+  studentId: number;
+  guardianUserId: number | null;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<{ studentId: number; guardianUserId: number | null; guardianName: string | null }> {
+  try {
+    return await db.transaction(async (tx) => {
+      const [studentRow] = await tx
+        .select()
+        .from(students)
+        .where(
+          and(
+            eq(students.id, params.studentId),
+            eq(students.organizationId, params.organizationId)
+          )
+        )
+        .limit(1);
+
+      if (!studentRow) {
+        throw new Error('الطالب غير مسجل ضمن نطاق هذه المؤسسة.');
+      }
+
+      let guardianName: string | null = null;
+      if (params.guardianUserId !== null) {
+        const [guardianMatch] = await tx
+          .select({
+            member: organizationMembers,
+            user: users,
+          })
+          .from(organizationMembers)
+          .innerJoin(users, eq(organizationMembers.userId, users.id))
+          .where(
+            and(
+              eq(organizationMembers.organizationId, params.organizationId),
+              eq(organizationMembers.userId, params.guardianUserId),
+              eq(organizationMembers.role, 'parent')
+            )
+          )
+          .limit(1);
+
+        if (!guardianMatch || guardianMatch.member.status === 'suspended') {
+          throw new Error('ولي الأمر المحدد غير مسجل بدور ولي أمر نشط ضمن هذه المؤسسة.');
+        }
+        guardianName = guardianMatch.user.fullName;
+      }
+
+      await tx
+        .update(students)
+        .set({ guardianUserId: params.guardianUserId })
+        .where(
+          and(
+            eq(students.id, params.studentId),
+            eq(students.organizationId, params.organizationId)
+          )
+        );
+
+      await tx.insert(auditLogs).values({
+        organizationId: params.organizationId,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'student.guardian_updated',
+        resourceType: 'student',
+        resourceId: String(params.studentId),
+        metadataJson: {
+          previousGuardianUserId: studentRow.guardianUserId,
+          nextGuardianUserId: params.guardianUserId,
+          guardianName,
+        },
+        ipAddress: params.ipAddress ?? null,
+      });
+
+      return {
+        studentId: params.studentId,
+        guardianUserId: params.guardianUserId,
+        guardianName,
+      };
+    });
+  } catch (error) {
+    console.error('Failed to assign student guardian:', error);
+    if (
+      error instanceof Error &&
+      (error.message.includes('نطاق هذه المؤسسة') || error.message.includes('ولي الأمر المحدد'))
+    ) {
+      throw error;
+    }
+    throw new Error('تعذّر تحديث ربط ولي الأمر بالطالب.', { cause: error });
   }
 }

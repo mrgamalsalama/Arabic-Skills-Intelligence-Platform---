@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Building2,
   ClipboardList,
@@ -7,6 +8,7 @@ import {
   Eye,
   FileCheck2,
   GraduationCap,
+  HeartHandshake,
   HelpCircle,
   LayoutDashboard,
   LogOut,
@@ -31,6 +33,8 @@ const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
   teacher: 'لوحة المعلم والواجبات',
   practice: 'التدريب التكيفي',
+  parent: 'بوابة ولي الأمر',
+  reports: 'التقارير والتحليلات',
   skills: 'خريطة المهارات',
   questions: 'بنك الأسئلة',
   organizations: 'المؤسسات والمدارس',
@@ -87,6 +91,18 @@ export function AppShell({
       label: 'التدريب التكيفي',
       icon: Target,
       visible: activeRole === 'student' || activeRole === 'platform_super_admin',
+    },
+    {
+      id: 'parent',
+      label: 'بوابة ولي الأمر',
+      icon: HeartHandshake,
+      visible: activeRole === 'parent' || activeRole === 'platform_super_admin',
+    },
+    {
+      id: 'reports',
+      label: 'التقارير والتحليلات',
+      icon: BarChart3,
+      visible: hasPermission(activeRole, 'org:view_reports'),
     },
     {
       id: 'skills',

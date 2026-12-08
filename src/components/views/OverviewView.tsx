@@ -18,6 +18,8 @@ export type NavSection =
   | 'overview'
   | 'teacher'
   | 'practice'
+  | 'parent'
+  | 'reports'
   | 'skills'
   | 'questions'
   | 'organizations'
@@ -343,6 +345,28 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
                 </div>
               )}
 
+            {hasPermission(activeRole, 'org:view_reports') && activeOrgId !== null && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    التقارير المؤسسية وتحليلات الإشراف الأكاديمي
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    تحليل المجالات اللغوية الثمانية، مقارنة الفصول، قياس أثر الخطط العلاجية، وتصدير
+                    التقارير بصيغة CSV.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('reports')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>فتح التقارير</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {(activeRole === 'platform_super_admin' ||
               activeRole === 'academic_supervisor' ||
               activeRole === 'teacher') && (
@@ -495,17 +519,32 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
-            {activeRole === 'parent' && (
-              <div className="py-3.5 space-y-2">
-                <div className="text-sm font-semibold text-slate-900">
-                  بوابة متابعة إتقان الأبناء
+            {(activeRole === 'parent' || activeRole === 'platform_super_admin') &&
+              activeOrgId !== null && (
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      بوابة ولي الأمر ومتابعة إتقان الأبناء
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      استعراض المهارات المتقنة بتحقق مستقل، توصيات الدعم المنزلي، وحالة الواجبات
+                      المدرسية بلغة مشجّعة ومطمئنة.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('parent')}
+                    className={
+                      activeRole === 'parent'
+                        ? 'inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg whitespace-nowrap shrink-0 cursor-pointer'
+                        : 'inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer'
+                    }
+                  >
+                    <span>فتح بوابة ولي الأمر</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  سيظهر هنا في المرحلة السادسة تقرير مبسط يوضح المهارات التي أتقنها أبناؤك بإثبات
-                  مستقل، والمهارات التي تحتاج إلى دعم وتأسيس إضافي.
-                </p>
-              </div>
-            )}
+              )}
           </div>
         </div>
 

@@ -89,6 +89,31 @@ export function MembersView() {
     }
   };
 
+  const handleGuardianChange = async (studentId: number, guardianUserId: number | null) => {
+    if (!activeOrgId) return;
+    setFeedback(null);
+    try {
+      await apiClient.assignStudentGuardian(activeOrgId, studentId, guardianUserId);
+      await fetchMembers();
+      setFeedback({
+        type: 'success',
+        text: guardianUserId
+          ? 'تم ربط الطالب بولي الأمر بنجاح وتحديث صلاحيات بوابة ولي الأمر.'
+          : 'تم فك ارتباط ولي الأمر عن الطالب بنجاح.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذّر تحديث ربط ولي الأمر.',
+      });
+    }
+  };
+
+  const parentMembers = useMemo(
+    () => members.filter((m) => m.role === 'parent' && m.status !== 'suspended'),
+    [members]
+  );
+
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
       if (roleFilter !== 'all' && m.role !== roleFilter) return false;
@@ -344,12 +369,42 @@ export function MembersView() {
                         <span className="text-slate-700">{ROLE_METADATA[member.role].labelAr}</span>
                       )}
                     </td>
-                    <td className="px-6 py-3.5 text-xs text-slate-500 tabular-nums">
-                      {member.role === 'student' && member.gradeLevel
-                        ? `الصف ${member.gradeLevel}`
-                        : member.role === 'teacher' && member.specialization
-                        ? member.specialization
-                        : '—'}
+                    <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
+                      {member.role === 'student' ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{member.gradeLevel ? `الصف ${member.gradeLevel}` : 'طالب'}</span>
+                          {member.studentId && canManage ? (
+                            <select
+                              aria-label={`ولي أمر الطالب ${member.fullName}`}
+                              value={member.guardianUserId ?? ''}
+                              onChange={(e) =>
+                                void handleGuardianChange(
+                                  member.studentId!,
+                                  e.target.value ? Number(e.target.value) : null
+                                )
+                              }
+                              className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-700 max-w-[180px]"
+                            >
+                              <option value="">
+                                {parentMembers.length > 0
+                                  ? 'بدون ولي أمر مرتبط'
+                                  : 'أضف ولي أمر أولًا'}
+                              </option>
+                              {parentMembers.map((parent) => (
+                                <option key={parent.userId} value={parent.userId}>
+                                  ولي الأمر: {parent.fullName}
+                                </option>
+                              ))}
+                            </select>
+                          ) : member.guardianName ? (
+                            <span className="text-slate-500">· ولي الأمر: {member.guardianName}</span>
+                          ) : null}
+                        </div>
+                      ) : member.role === 'teacher' && member.specialization ? (
+                        member.specialization
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="px-6 py-3.5 text-xs">
                       <span

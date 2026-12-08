@@ -12,6 +12,8 @@ import { MembersView } from './components/views/MembersView.tsx';
 import { ClassroomsView } from './components/views/ClassroomsView.tsx';
 import { AuditLogsView } from './components/views/AuditLogsView.tsx';
 import { TeacherWorkspaceView } from './components/views/TeacherWorkspaceView.tsx';
+import { ParentPortalView } from './components/views/ParentPortalView.tsx';
+import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.tsx';
 import { hasPermission } from './shared/rbac.ts';
 
 function PlatformWorkspace() {
@@ -117,6 +119,15 @@ function PlatformWorkspace() {
     }
     if (activeSection === 'practice' && canAccessPractice) {
       return <PracticeHubView initialSkillId={practiceSkillFilter} />;
+    }
+    if (
+      activeSection === 'parent' &&
+      (activeRole === 'parent' || activeRole === 'platform_super_admin')
+    ) {
+      return <ParentPortalView onNavigate={(sec) => handleNavigate(sec)} />;
+    }
+    if (activeSection === 'reports' && hasPermission(activeRole, 'org:view_reports')) {
+      return <ExecutiveReportsView />;
     }
     if (activeSection === 'skills') {
       return (

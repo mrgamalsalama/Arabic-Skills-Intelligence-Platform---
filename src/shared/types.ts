@@ -52,6 +52,8 @@ export interface OrgMemberDto {
   joinedAt: string;
   gradeLevel?: number | null;
   studentId?: number | null;
+  guardianUserId?: number | null;
+  guardianName?: string | null;
   teacherId?: number | null;
   specialization?: string | null;
 }
@@ -612,3 +614,137 @@ export interface TeacherRemediationPlanDto {
   createdAt: string;
   completedAt: string | null;
 }
+
+// Phase 6: Parent Portal & Executive Academic Reports DTOs
+export interface ParentChildSkillSnapshotDto {
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  subjectNameAr: string;
+  masteryScore: number;
+  attemptsCount: number;
+  verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+  verifiedAt: string | null;
+  lastPracticeAt: string | null;
+  prerequisiteSkillTitle: string | null;
+}
+
+export interface ParentChildAssignmentDto {
+  assignmentId: number;
+  title: string;
+  skillTitle: string;
+  classroomName: string;
+  teacherName: string;
+  targetMasteryScore: number;
+  dueAt: string | null;
+  submissionStatus: 'not_started' | 'in_progress' | 'submitted' | 'reviewed';
+  achievedScore: number | null;
+  isOverdue: boolean;
+}
+
+export interface ParentChildSummaryDto {
+  studentId: number;
+  fullName: string;
+  gradeLevel: number;
+  classroomNames: string[];
+  guardianName: string | null;
+  summary: {
+    verifiedCount: number;
+    candidateCount: number;
+    inProgressCount: number;
+    foundationNeededCount: number;
+    averageMasteryScore: number;
+    totalAttempts: number;
+    overallAccuracy: number;
+    completedAssignmentsCount: number;
+    pendingAssignmentsCount: number;
+    overdueAssignmentsCount: number;
+    activeRemediationCount: number;
+  };
+  verifiedSkills: ParentChildSkillSnapshotDto[];
+  supportNeededSkills: ParentChildSkillSnapshotDto[];
+  inProgressSkills: ParentChildSkillSnapshotDto[];
+  assignments: ParentChildAssignmentDto[];
+  homeSupportTips: string[];
+  lastActivityAt: string | null;
+}
+
+export interface ParentPortalDashboardDto {
+  organizationId: number;
+  organizationName: string;
+  isAdminPreview: boolean;
+  children: ParentChildSummaryDto[];
+}
+
+export interface ExecutiveDomainMetricDto {
+  subjectId: number;
+  subjectCode: string;
+  subjectNameAr: string;
+  publishedSkillsCount: number;
+  practicedStudentsCount: number;
+  masteryRecordsCount: number;
+  verifiedCount: number;
+  candidateCount: number;
+  inProgressCount: number;
+  foundationNeededCount: number;
+  averageMasteryScore: number;
+}
+
+export interface ExecutiveClassroomMetricDto {
+  classroomId: number;
+  classroomName: string;
+  gradeLevel: number;
+  academicYear: string;
+  teacherName: string | null;
+  studentCount: number;
+  practicedStudentsCount: number;
+  averageMasteryScore: number;
+  verifiedSkillsCount: number;
+  foundationNeededCount: number;
+  activeAssignmentsCount: number;
+  assignmentCompletionRate: number;
+  activeRemediationCount: number;
+}
+
+export interface ExecutiveRemediationImpactDto {
+  totalPlans: number;
+  activePlans: number;
+  completedPlans: number;
+  dismissedPlans: number;
+  completionRate: number;
+  averagePreScore: number;
+  averagePostScore: number;
+  averageMasteryGain: number;
+  improvedPlansCount: number;
+}
+
+export interface ExecutiveReportDto {
+  organizationId: number;
+  organizationName: string;
+  schoolCode: string;
+  gradeBand: 'all' | '1-3' | '4-6' | '7-9' | '10-12';
+  generatedAt: string;
+  kpis: {
+    totalStudents: number;
+    activeStudents: number;
+    totalClassrooms: number;
+    totalTeachers: number;
+    averageMasteryScore: number;
+    totalVerifiedSkills: number;
+    totalFoundationNeeded: number;
+    assignmentCompletionRate: number;
+    totalResponsesLogged: number;
+    overallAccuracyRate: number;
+  };
+  domains: ExecutiveDomainMetricDto[];
+  classrooms: ExecutiveClassroomMetricDto[];
+  remediationImpact: ExecutiveRemediationImpactDto;
+  topErrorPatterns: TeacherErrorPatternStatDto[];
+  questionBankQuality: {
+    totalQuestions: number;
+    publishedApprovedCount: number;
+    pendingReviewCount: number;
+    needsRevisionCount: number;
+  };
+}
+
