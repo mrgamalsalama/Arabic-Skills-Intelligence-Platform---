@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
+import { AdminPortalScreen } from './components/auth/AdminPortalScreen.tsx';
 import { SignInScreen } from './components/auth/SignInScreen.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { InteractiveOnboardingGuide } from './components/onboarding/InteractiveOnboardingGuide.tsx';
@@ -21,14 +22,40 @@ import { hasPermission } from './shared/rbac.ts';
 import type { TrackType } from './shared/skills.ts';
 
 function PlatformWorkspace() {
-  const { firebaseUser, profile, activeOrgId, activeRole, loading, error, refreshSession } =
-    useAuth();
+  const {
+    firebaseUser,
+    profile,
+    isAdminPortalUnlocked,
+    activeOrgId,
+    activeRole,
+    loading,
+    error,
+    refreshSession,
+  } = useAuth();
+  const [pathname, setPathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [skillsSubjectFilter, setSkillsSubjectFilter] = useState<string>('all');
   const [selectedTrackParam, setSelectedTrackParam] = useState<TrackType | undefined>(undefined);
   const [questionsSkillFilter, setQuestionsSkillFilter] = useState<number | undefined>(undefined);
   const [practiceSkillFilter, setPracticeSkillFilter] = useState<number | undefined>(undefined);
   const [manualOnboardingSignal, setManualOnboardingSignal] = useState(0);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateToPath = useCallback((nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPathname(nextPath);
+  }, []);
+
+  const isAdminRoute = pathname === '/admin-portal' || pathname.startsWith('/admin-portal/');
 
   if (loading) {
     return (
@@ -44,7 +71,15 @@ function PlatformWorkspace() {
   }
 
   if (!firebaseUser) {
-    return <SignInScreen />;
+    if (isAdminRoute) {
+      return (
+        <AdminPortalScreen
+          isAdminRoute
+          onNavigateHome={() => navigateToPath('/')}
+        />
+      );
+    }
+    return <SignInScreen onOpenAdminPortal={() => navigateToPath('/admin-portal')} />;
   }
 
   if (error && !profile) {
@@ -70,7 +105,26 @@ function PlatformWorkspace() {
   }
 
   if (!profile) {
-    return <SignInScreen />;
+    return isAdminRoute ? (
+      <AdminPortalScreen isAdminRoute onNavigateHome={() => navigateToPath('/')} />
+    ) : (
+      <SignInScreen onOpenAdminPortal={() => navigateToPath('/admin-portal')} />
+    );
+  }
+
+  // Non-owner trying to access /admin-portal sees dedicated access-denied gate
+  if (isAdminRoute && profile.platformRole !== 'platform_super_admin') {
+    return <AdminPortalScreen isAdminRoute onNavigateHome={() => navigateToPath('/')} />;
+  }
+
+  // Platform Super Admin MUST unlock with personal security PIN regardless of entry URL
+  if (profile.platformRole === 'platform_super_admin' && !isAdminPortalUnlocked) {
+    return (
+      <AdminPortalScreen
+        isAdminRoute={isAdminRoute}
+        onNavigateHome={() => navigateToPath('/')}
+      />
+    );
   }
 
   const handleOpenOnboarding = () => {

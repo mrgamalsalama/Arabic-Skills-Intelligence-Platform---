@@ -12,6 +12,7 @@ import type {
   RawBulkMemberRow,
 } from '../shared/bulkImport.ts';
 import type {
+  AdminSecurityStatusDto,
   AiFeedbackItemDto,
   AiFeedbackListResponseDto,
   AiQuestionDraftResponseDto,
@@ -46,16 +47,36 @@ import type {
   TracksWorkspaceDto,
 } from '../shared/types.ts';
 
+// Kept strictly in JS memory (never persisted to localStorage or sessionStorage)
+let adminElevationToken: string | null = null;
+let onAdminPinRequiredHandler: (() => void) | null = null;
+
+export function setAdminElevationToken(token: string | null): void {
+  adminElevationToken = token;
+}
+
+export function clearAdminElevationToken(): void {
+  adminElevationToken = null;
+}
+
+export function registerAdminPinRequiredHandler(handler: (() => void) | null): void {
+  onAdminPinRequiredHandler = handler;
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
     throw new Error('لم يتم تسجيل الدخول.');
   }
   const token = await user.getIdToken();
-  return {
+  const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
   };
+  if (adminElevationToken) {
+    headers['X-Admin-Elevation-Token'] = adminElevationToken;
+  }
+  return headers;
 }
 
 const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
@@ -86,6 +107,10 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if (response.status === 403 && payload?.code === 'ADMIN_PIN_REQUIRED') {
+        clearAdminElevationToken();
+        onAdminPinRequiredHandler?.();
+      }
       if (isSafeRead && attempt < maxAttempts && RETRYABLE_GET_STATUSES.has(response.status)) {
         await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
         continue;
@@ -110,9 +135,15 @@ export const apiClient = {
     name: string;
     city?: string;
     stageSummary?: string;
+    status?: 'active' | 'trial' | 'suspended';
     planCode?: 'school_pilot' | 'school_standard' | 'school_enterprise';
+    billingCycle?: 'monthly' | 'annual';
     seatLimitStudents?: number;
     seatLimitTeachers?: number;
+    durationDays?: number | null;
+    endsAt?: string | null;
+    adminEmail?: string | null;
+    adminFullName?: string | null;
   }) =>
     apiRequest<{ organization: OrganizationSummaryDto }>('/api/organizations', {
       method: 'POST',
@@ -124,12 +155,34 @@ export const apiClient = {
 
   updateOrganization: (
     orgId: number,
-    input: { name?: string; city?: string | null; stageSummary?: string | null; status?: string }
+    input: {
+      name?: string;
+      city?: string | null;
+      stageSummary?: string | null;
+      status?: 'active' | 'trial' | 'suspended';
+      planCode?: 'school_pilot' | 'school_standard' | 'school_enterprise';
+      subscriptionStatus?: 'trial' | 'active' | 'past_due' | 'cancelled';
+      billingCycle?: 'monthly' | 'annual';
+      seatLimitStudents?: number;
+      seatLimitTeachers?: number;
+      startsAt?: string | null;
+      endsAt?: string | null;
+      extendDays?: number;
+    }
   ) =>
     apiRequest<{ organization: OrganizationSummaryDto }>(`/api/organizations/${orgId}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
     }),
+
+  deleteOrganization: (orgId: number, confirmText: string) =>
+    apiRequest<{ deleted: { deletedId: number; name: string; schoolCode: string } }>(
+      `/api/organizations/${orgId}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmText }),
+      }
+    ),
 
   listMembers: (orgId: number) =>
     apiRequest<{ members: OrgMemberDto[] }>(`/api/organizations/${orgId}/members`),
@@ -758,5 +811,33 @@ export const apiClient = {
         qualityRating: input.qualityRating,
         reportedIssue: input.reportedIssue ?? null,
       }),
+    }),
+
+  // Dedicated Platform Super Admin Portal & PIN security
+  getAdminSecurityStatus: () =>
+    apiRequest<AdminSecurityStatusDto>('/api/admin-security/status'),
+
+  setupAdminPin: (pin: string) =>
+    apiRequest<{ token: string; expiresAt: string }>('/api/admin-security/setup-pin', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    }),
+
+  verifyAdminPin: (pin: string) =>
+    apiRequest<{ token: string; expiresAt: string }>('/api/admin-security/verify-pin', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    }),
+
+  changeAdminPin: (currentPin: string, newPin: string) =>
+    apiRequest<{ token: string; expiresAt: string }>('/api/admin-security/change-pin', {
+      method: 'POST',
+      body: JSON.stringify({ currentPin, newPin }),
+    }),
+
+  lockAdminSession: () =>
+    apiRequest<{ locked: boolean }>('/api/admin-security/lock', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 };

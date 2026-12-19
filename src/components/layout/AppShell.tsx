@@ -11,8 +11,10 @@ import {
   GraduationCap,
   HeartHandshake,
   HelpCircle,
+  KeyRound,
   Layers,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Shield,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { ALL_ROLES, ROLE_METADATA, hasPermission, type UserRole } from '../../shared/rbac.ts';
+import { AdminSecuritySettingsModal } from '../auth/AdminSecuritySettingsModal.tsx';
 import type { NavSection } from '../views/OverviewView.tsx';
 
 interface AppShellProps {
@@ -64,11 +67,13 @@ export function AppShell({
     isPreviewRole,
     setActiveOrgId,
     setPreviewRole,
+    lockAdminSession,
     logout,
   } = useAuth();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
 
   const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
 
@@ -228,7 +233,7 @@ export function AppShell({
         </nav>
 
         {/* User Footer inside Sidebar */}
-        <div className="p-4 border-t border-slate-200 space-y-3 shrink-0">
+        <div className="p-4 border-t border-slate-200 space-y-2.5 shrink-0">
           <div className="min-w-0">
             <div className="text-sm font-semibold text-slate-900 truncate">
               {profile?.fullName}
@@ -237,6 +242,27 @@ export function AppShell({
               {ROLE_METADATA[activeRole].labelAr}
             </div>
           </div>
+
+          {isSuperAdmin && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSecurityModalOpen(true)}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#0F5C5C] bg-teal-50/70 hover:bg-teal-50 border border-teal-200/80 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span>أمان البوابة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void lockAdminSession()}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>قفل الجلسة</span>
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -293,7 +319,33 @@ export function AppShell({
                   );
                 })}
             </nav>
-            <div className="p-4 border-t border-slate-200">
+            <div className="p-4 border-t border-slate-200 space-y-2">
+              {isSuperAdmin && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setSecurityModalOpen(true);
+                    }}
+                    className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#0F5C5C] bg-teal-50/70 border border-teal-200/80 rounded-lg"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    <span>أمان البوابة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      void lockAdminSession();
+                    }}
+                    className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>قفل الجلسة</span>
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void logout()}
@@ -446,6 +498,10 @@ export function AppShell({
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">{children}</main>
       </div>
+
+      {securityModalOpen && isSuperAdmin && (
+        <AdminSecuritySettingsModal onClose={() => setSecurityModalOpen(false)} />
+      )}
     </div>
   );
 }

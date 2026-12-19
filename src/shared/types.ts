@@ -20,8 +20,16 @@ export interface OrganizationSummaryDto {
   stageSummary: string | null;
   status: string;
   planCode: string;
+  subscriptionStatus?: string;
+  billingCycle?: string;
+  startsAt?: string | null;
+  endsAt?: string | null;
   seatLimitStudents: number;
   seatLimitTeachers: number;
+  studentsCount?: number;
+  teachersCount?: number;
+  membersCount?: number;
+  classroomsCount?: number;
   createdAt: string;
 }
 
@@ -36,10 +44,23 @@ export interface MembershipDto {
   planCode: string;
 }
 
+export interface AdminSecurityStatusDto {
+  pinConfigured: boolean;
+  managedByEnv: boolean;
+  unlocked: boolean;
+  expiresAt: string | null;
+  locked: boolean;
+  lockedUntil: string | null;
+  failedAttempts: number;
+  maxAttempts: number;
+  ownerEmail: string;
+}
+
 export interface MeResponseDto {
   user: UserProfileDto;
   memberships: MembershipDto[];
-  allOrganizations: OrganizationSummaryDto[]; // Populated ONLY for platform_super_admin
+  allOrganizations: OrganizationSummaryDto[]; // Populated ONLY for unlocked platform_super_admin
+  adminSecurity?: AdminSecurityStatusDto | null;
 }
 
 export interface OrgMemberDto {

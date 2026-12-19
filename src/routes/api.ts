@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   extractClientIp,
+  requireAdminElevation,
+  requireAdminElevationIfSuperAdmin,
   requireAuth,
   requirePermission,
   requirePlatformAdmin,
@@ -18,6 +20,7 @@ import {
   addOrInviteOrganizationMember,
   createClassroomForOrg,
   createOrganizationWithAdmin,
+  deleteOrganizationAsPlatformAdmin,
   enrollStudentInClassroom,
   getOrganizationOverview,
   getUserOrgMembership,
@@ -39,6 +42,10 @@ import { reportsRouter } from './reportsRoutes.ts';
 import { phase8Router } from './phase8Routes.ts';
 import { aiRouter } from './aiRoutes.ts';
 import {
+  adminSecurityRouter,
+  buildAdminSecurityStatus,
+} from './adminSecurityRoutes.ts';
+import {
   ALL_ROLES,
   ORG_ROLES,
   hasPermission,
@@ -56,6 +63,7 @@ apiRouter.use('/skills', skillsRouter);
 apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/practice', practiceRouter);
 apiRouter.use('/ai', aiRouter);
+apiRouter.use('/admin-security', adminSecurityRouter);
 apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
 apiRouter.use(phase8Router);
@@ -69,9 +77,15 @@ const createOrgSchema = z.object({
   name: z.string().trim().min(3, 'اسم المؤسسة يجب أن يكون 3 أحرف على الأقل').max(120),
   city: z.string().trim().max(80).optional().nullable(),
   stageSummary: z.string().trim().max(40).optional().nullable(),
+  status: z.enum(['active', 'trial', 'suspended']).optional(),
   planCode: z.enum(['school_pilot', 'school_standard', 'school_enterprise']).optional(),
+  billingCycle: z.enum(['monthly', 'annual']).optional(),
   seatLimitStudents: z.number().int().min(10).max(50000).optional(),
   seatLimitTeachers: z.number().int().min(1).max(5000).optional(),
+  durationDays: z.number().int().min(1).max(3650).nullable().optional(),
+  endsAt: z.string().trim().nullable().optional(),
+  adminEmail: z.string().trim().email('بريد مدير المدرسة غير صالح').max(160).nullable().optional(),
+  adminFullName: z.string().trim().max(120).nullable().optional(),
 });
 
 const updateOrgSchema = z.object({
@@ -79,6 +93,18 @@ const updateOrgSchema = z.object({
   city: z.string().trim().max(80).optional().nullable(),
   stageSummary: z.string().trim().max(40).optional().nullable(),
   status: z.enum(['active', 'trial', 'suspended']).optional(),
+  planCode: z.enum(['school_pilot', 'school_standard', 'school_enterprise']).optional(),
+  subscriptionStatus: z.enum(['trial', 'active', 'past_due', 'cancelled']).optional(),
+  billingCycle: z.enum(['monthly', 'annual']).optional(),
+  seatLimitStudents: z.number().int().min(10).max(50000).optional(),
+  seatLimitTeachers: z.number().int().min(1).max(5000).optional(),
+  startsAt: z.string().trim().nullable().optional(),
+  endsAt: z.string().trim().nullable().optional(),
+  extendDays: z.number().int().min(1).max(3650).optional(),
+});
+
+const deleteOrgSchema = z.object({
+  confirmText: z.string().trim().min(1, 'يرجى إدخال رمز المدرسة أو اسمها لتأكيد الحذف النهائي.'),
 });
 
 const addMemberSchema = z.object({
@@ -142,13 +168,20 @@ apiRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = req.authUser!;
     const memberships = await listUserMemberships(user.id);
+    const adminSecurity =
+      user.platformRole === 'platform_super_admin'
+        ? await buildAdminSecurityStatus(req)
+        : null;
     const allOrganizations =
-      user.platformRole === 'platform_super_admin' ? await listAllOrganizations() : [];
+      user.platformRole === 'platform_super_admin' && adminSecurity?.unlocked
+        ? await listAllOrganizations()
+        : [];
 
     res.json({
       user,
       memberships,
       allOrganizations,
+      adminSecurity,
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'تعذّر تحميل بيانات الجلسة.';
@@ -168,40 +201,46 @@ apiRouter.get('/subjects', requireAuth, async (_req: AuthRequest, res) => {
 });
 
 // 3. Organizations (Multi-Tenant management)
-apiRouter.get('/organizations', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = req.authUser!;
-    if (user.platformRole === 'platform_super_admin') {
-      const organizations = await listAllOrganizations();
-      return res.json({ organizations });
+apiRouter.get(
+  '/organizations',
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  async (req: AuthRequest, res) => {
+    try {
+      const user = req.authUser!;
+      if (user.platformRole === 'platform_super_admin') {
+        const organizations = await listAllOrganizations();
+        return res.json({ organizations });
+      }
+      const memberships = await listUserMemberships(user.id);
+      return res.json({
+        organizations: memberships.map((m) => ({
+          id: m.organizationId,
+          name: m.organizationName,
+          slug: m.organizationSlug,
+          schoolCode: m.schoolCode,
+          city: null,
+          stageSummary: '1-12',
+          status: m.status,
+          planCode: m.planCode,
+          seatLimitStudents: 250,
+          seatLimitTeachers: 25,
+          createdAt: new Date().toISOString(),
+        })),
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تحميل المؤسسات.';
+      return res.status(500).json({ error: message });
     }
-    const memberships = await listUserMemberships(user.id);
-    return res.json({
-      organizations: memberships.map((m) => ({
-        id: m.organizationId,
-        name: m.organizationName,
-        slug: m.organizationSlug,
-        schoolCode: m.schoolCode,
-        city: null,
-        stageSummary: '1-12',
-        status: m.status,
-        planCode: m.planCode,
-        seatLimitStudents: 250,
-        seatLimitTeachers: 25,
-        createdAt: new Date().toISOString(),
-      })),
-    });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'تعذّر تحميل المؤسسات.';
-    return res.status(500).json({ error: message });
   }
-});
+);
 
 apiRouter.post(
   '/organizations',
   mutationLimiter,
   requireAuth,
   requirePlatformAdmin,
+  requireAdminElevation,
   async (req: AuthRequest, res) => {
     const parsed = createOrgSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -254,6 +293,7 @@ apiRouter.patch(
   '/organizations/:orgId',
   mutationLimiter,
   requireAuth,
+  requireAdminElevationIfSuperAdmin,
   requireTenantAccess,
   requirePermission('org:manage_settings'),
   async (req: AuthRequest, res) => {
@@ -265,9 +305,11 @@ apiRouter.patch(
     }
 
     try {
+      const isPlatformSuperAdmin = req.authUser!.platformRole === 'platform_super_admin';
       const updated = await updateOrganizationSettings({
         organizationId: req.tenant!.organizationId,
         ...parsed.data,
+        isPlatformSuperAdmin,
         actorUserId: req.authUser!.id,
         actorRole: req.tenant!.role,
         ipAddress: extractClientIp(req),
@@ -275,6 +317,47 @@ apiRouter.patch(
       return res.json({ organization: updated });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'تعذّر تحديث المؤسسة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/organizations/:orgId',
+  mutationLimiter,
+  requireAuth,
+  requirePlatformAdmin,
+  requireAdminElevation,
+  async (req: AuthRequest, res) => {
+    const orgId = Number(req.params.orgId);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      return res.status(400).json({ error: 'معرّف المؤسسة غير صالح.' });
+    }
+
+    const parsed = deleteOrgSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'يرجى تأكيد حذف المؤسسة أولًا.',
+      });
+    }
+
+    try {
+      const deleted = await deleteOrganizationAsPlatformAdmin({
+        organizationId: orgId,
+        confirmText: parsed.data.confirmText,
+        actorUserId: req.authUser!.id,
+        actorRole: req.authUser!.platformRole,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json({ deleted });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.startsWith('ORG_NOT_FOUND:')) {
+        return res.status(404).json({ error: error.message.replace('ORG_NOT_FOUND:', '') });
+      }
+      if (error instanceof Error && error.message.startsWith('CONFIRM_MISMATCH:')) {
+        return res.status(400).json({ error: error.message.replace('CONFIRM_MISMATCH:', '') });
+      }
+      const message = error instanceof Error ? error.message : 'تعذّر حذف المؤسسة.';
       return res.status(500).json({ error: message });
     }
   }

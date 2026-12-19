@@ -1,9 +1,8 @@
-import { eq, or, sql } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 import { db, withDbRetry } from '../db/index.ts';
 import { organizationMembers, users } from '../db/schema.ts';
+import { isPlatformOwnerEmail } from '../lib/adminSecurity.ts';
 import type { UserProfileDto } from '../shared/types.ts';
-
-const PLATFORM_OWNER_EMAIL = 'mr.gamal.salama@gmail.com';
 
 export interface SyncUserInput {
   uid: string;
@@ -13,6 +12,7 @@ export interface SyncUserInput {
 }
 
 function toUserProfileDto(row: typeof users.$inferSelect): UserProfileDto {
+  const isOwner = isPlatformOwnerEmail(row.email);
   return {
     id: row.id,
     uid: row.uid,
@@ -20,7 +20,9 @@ function toUserProfileDto(row: typeof users.$inferSelect): UserProfileDto {
     fullName: row.fullName,
     avatarUrl: row.avatarUrl,
     platformRole:
-      row.platformRole === 'platform_super_admin' ? 'platform_super_admin' : 'standard',
+      isOwner && row.platformRole === 'platform_super_admin'
+        ? 'platform_super_admin'
+        : 'standard',
     status: row.status,
     lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
   };
@@ -29,18 +31,12 @@ function toUserProfileDto(row: typeof users.$inferSelect): UserProfileDto {
 export async function syncAuthenticatedUser(input: SyncUserInput): Promise<UserProfileDto> {
   const normalizedEmail = input.email.trim().toLowerCase();
   const displayName = input.fullName.trim() || normalizedEmail.split('@')[0];
+  const isExclusiveOwner = isPlatformOwnerEmail(normalizedEmail);
 
   try {
     return await withDbRetry(() =>
       db.transaction(async (tx) => {
-        const superAdminCountRes = await tx
-          .select({ count: sql<number>`count(*)::int` })
-          .from(users)
-          .where(eq(users.platformRole, 'platform_super_admin'));
-
-        const hasAnySuperAdmin = (superAdminCountRes[0]?.count ?? 0) > 0;
-        const shouldBeSuperAdmin =
-          normalizedEmail === PLATFORM_OWNER_EMAIL || !hasAnySuperAdmin;
+        const expectedPlatformRole = isExclusiveOwner ? 'platform_super_admin' : 'standard';
 
         // 1. Try race-safe insert first (catches conflicts on BOTH uid and email unique indexes)
         const inserted = await tx
@@ -50,7 +46,7 @@ export async function syncAuthenticatedUser(input: SyncUserInput): Promise<UserP
             email: normalizedEmail,
             fullName: displayName,
             avatarUrl: input.avatarUrl ?? null,
-            platformRole: shouldBeSuperAdmin ? 'platform_super_admin' : 'standard',
+            platformRole: expectedPlatformRole,
             status: 'active',
             lastLoginAt: new Date(),
           })
@@ -74,10 +70,6 @@ export async function syncAuthenticatedUser(input: SyncUserInput): Promise<UserP
         }
 
         const wasInvitedStub = existing.uid !== input.uid;
-        const nextPlatformRole =
-          existing.platformRole === 'platform_super_admin' || shouldBeSuperAdmin
-            ? 'platform_super_admin'
-            : 'standard';
 
         const [updated] = await tx
           .update(users)
@@ -86,7 +78,7 @@ export async function syncAuthenticatedUser(input: SyncUserInput): Promise<UserP
             email: normalizedEmail,
             fullName: displayName,
             avatarUrl: input.avatarUrl ?? existing.avatarUrl,
-            platformRole: nextPlatformRole,
+            platformRole: expectedPlatformRole,
             status: 'active',
             lastLoginAt: new Date(),
             updatedAt: new Date(),

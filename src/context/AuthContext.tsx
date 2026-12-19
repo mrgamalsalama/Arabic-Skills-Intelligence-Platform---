@@ -1,9 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import { apiClient } from '../lib/apiClient.ts';
+import {
+  apiClient,
+  clearAdminElevationToken,
+  registerAdminPinRequiredHandler,
+  setAdminElevationToken,
+} from '../lib/apiClient.ts';
 import type { UserRole } from '../shared/rbac.ts';
 import type {
+  AdminSecurityStatusDto,
   MembershipDto,
   OrganizationSummaryDto,
   SubjectDto,
@@ -16,6 +22,8 @@ interface AuthContextValue {
   memberships: MembershipDto[];
   allOrganizations: OrganizationSummaryDto[];
   subjects: SubjectDto[];
+  adminSecurity: AdminSecurityStatusDto | null;
+  isAdminPortalUnlocked: boolean;
   activeOrgId: number | null;
   activeOrgName: string | null;
   activeRole: UserRole;
@@ -27,6 +35,10 @@ interface AuthContextValue {
   setPreviewRole: (role: UserRole | null) => void;
   refreshSession: () => Promise<void>;
   loginWithGoogle: () => Promise<void>;
+  unlockAdminWithPin: (pin: string) => Promise<void>;
+  setupInitialAdminPin: (pin: string) => Promise<void>;
+  changeAdminPin: (currentPin: string, newPin: string) => Promise<void>;
+  lockAdminSession: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -38,6 +50,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [memberships, setMemberships] = useState<MembershipDto[]>([]);
   const [allOrganizations, setAllOrganizations] = useState<OrganizationSummaryDto[]>([]);
   const [subjects, setSubjects] = useState<SubjectDto[]>([]);
+  const [adminSecurity, setAdminSecurity] = useState<AdminSecurityStatusDto | null>(null);
   const [activeOrgId, setActiveOrgIdState] = useState<number | null>(null);
   const [previewRole, setPreviewRoleState] = useState<UserRole | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,6 +66,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(meData.user);
       setMemberships(meData.memberships);
       setAllOrganizations(meData.allOrganizations);
+      setAdminSecurity(meData.adminSecurity ?? null);
       setSubjects(subjectsData.subjects);
 
       setActiveOrgIdState((current) => {
@@ -76,6 +90,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    registerAdminPinRequiredHandler(() => {
+      setAdminSecurity((prev) => (prev ? { ...prev, unlocked: false, expiresAt: null } : prev));
+      setAllOrganizations([]);
+    });
+    return () => registerAdminPinRequiredHandler(null);
+  }, []);
+
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
@@ -83,10 +105,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await loadSessionData();
         setLoading(false);
       } else {
+        clearAdminElevationToken();
         setProfile(null);
         setMemberships([]);
         setAllOrganizations([]);
         setSubjects([]);
+        setAdminSecurity(null);
         setActiveOrgIdState(null);
         setPreviewRoleState(null);
         setLoading(false);
@@ -112,7 +136,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const unlockAdminWithPin = useCallback(
+    async (pin: string) => {
+      const res = await apiClient.verifyAdminPin(pin);
+      setAdminElevationToken(res.token);
+      await loadSessionData();
+    },
+    [loadSessionData]
+  );
+
+  const setupInitialAdminPin = useCallback(
+    async (pin: string) => {
+      const res = await apiClient.setupAdminPin(pin);
+      setAdminElevationToken(res.token);
+      await loadSessionData();
+    },
+    [loadSessionData]
+  );
+
+  const changeAdminPin = useCallback(
+    async (currentPin: string, newPin: string) => {
+      const res = await apiClient.changeAdminPin(currentPin, newPin);
+      setAdminElevationToken(res.token);
+      const nextStatus = await apiClient.getAdminSecurityStatus();
+      setAdminSecurity(nextStatus);
+    },
+    []
+  );
+
+  const lockAdminSession = useCallback(async () => {
+    try {
+      await apiClient.lockAdminSession();
+    } catch {
+      // Clear local memory token regardless of transient network errors
+    } finally {
+      clearAdminElevationToken();
+      setAllOrganizations([]);
+      setPreviewRoleState(null);
+      setAdminSecurity((prev) =>
+        prev ? { ...prev, unlocked: false, expiresAt: null } : prev
+      );
+    }
+  }, []);
+
   const logout = useCallback(async () => {
+    clearAdminElevationToken();
+    setAdminSecurity(null);
     await signOut(auth);
   }, []);
 
@@ -122,7 +191,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setPreviewRole = useCallback(
     (role: UserRole | null) => {
-      // Only platform_super_admin can preview other role experiences & onboarding guides
       if (profile?.platformRole !== 'platform_super_admin') {
         return;
       }
@@ -130,6 +198,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     },
     [profile?.platformRole]
   );
+
+  const isAdminPortalUnlocked = useMemo(() => {
+    if (!profile) return false;
+    if (profile.platformRole !== 'platform_super_admin') return true;
+    return Boolean(adminSecurity?.unlocked);
+  }, [profile, adminSecurity]);
 
   const realRole: UserRole = useMemo(() => {
     if (profile?.platformRole === 'platform_super_admin') {
@@ -158,6 +232,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     memberships,
     allOrganizations,
     subjects,
+    adminSecurity,
+    isAdminPortalUnlocked,
     activeOrgId,
     activeOrgName,
     activeRole,
@@ -169,6 +245,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPreviewRole,
     refreshSession: loadSessionData,
     loginWithGoogle,
+    unlockAdminWithPin,
+    setupInitialAdminPin,
+    changeAdminPin,
+    lockAdminSession,
     logout,
   };
 

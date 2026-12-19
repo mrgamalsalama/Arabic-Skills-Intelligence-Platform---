@@ -14,6 +14,10 @@ import {
 } from '../db/schema.ts';
 import type { OrgRole } from '../shared/rbac.ts';
 import { canAddSeatForRole } from '../shared/commercialTracks.ts';
+import {
+  computeExtendedEndDate,
+  matchesOrganizationDeleteConfirmation,
+} from '../shared/organizationManagement.ts';
 import type {
   ClassroomDto,
   MembershipDto,
@@ -38,18 +42,64 @@ function generateSchoolCode(): string {
   return `SCH-${num}`;
 }
 
+export async function getOrganizationStatusById(
+  organizationId: number
+): Promise<{ id: number; status: string } | null> {
+  const rows = await withDbRetry(() =>
+    db
+      .select({ id: organizations.id, status: organizations.status })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1)
+  );
+  return rows[0] ?? null;
+}
+
 export async function listAllOrganizations(): Promise<OrganizationSummaryDto[]> {
   try {
-    const rows = await withDbRetry(() =>
-      db
-        .select({
-          org: organizations,
-          sub: subscriptions,
-        })
-        .from(organizations)
-        .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
-        .orderBy(desc(organizations.createdAt))
+    const [rows, memberCounts, classroomCounts] = await withDbRetry(() =>
+      Promise.all([
+        db
+          .select({
+            org: organizations,
+            sub: subscriptions,
+          })
+          .from(organizations)
+          .leftJoin(subscriptions, eq(subscriptions.organizationId, organizations.id))
+          .orderBy(desc(organizations.createdAt)),
+        db
+          .select({
+            organizationId: organizationMembers.organizationId,
+            role: organizationMembers.role,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(organizationMembers)
+          .groupBy(organizationMembers.organizationId, organizationMembers.role),
+        db
+          .select({
+            organizationId: classrooms.organizationId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(classrooms)
+          .groupBy(classrooms.organizationId),
+      ])
     );
+
+    const studentsByOrg = new Map<number, number>();
+    const teachersByOrg = new Map<number, number>();
+    const totalMembersByOrg = new Map<number, number>();
+    for (const row of memberCounts) {
+      totalMembersByOrg.set(
+        row.organizationId,
+        (totalMembersByOrg.get(row.organizationId) ?? 0) + row.count
+      );
+      if (row.role === 'student') {
+        studentsByOrg.set(row.organizationId, row.count);
+      } else if (row.role === 'teacher') {
+        teachersByOrg.set(row.organizationId, row.count);
+      }
+    }
+    const classroomsByOrg = new Map(classroomCounts.map((c) => [c.organizationId, c.count]));
 
     return rows.map(({ org, sub }) => ({
       id: org.id,
@@ -60,8 +110,16 @@ export async function listAllOrganizations(): Promise<OrganizationSummaryDto[]> 
       stageSummary: org.stageSummary,
       status: org.status,
       planCode: sub?.planCode ?? 'school_pilot',
+      subscriptionStatus: sub?.status ?? 'active',
+      billingCycle: sub?.billingCycle ?? 'annual',
+      startsAt: sub?.startsAt ? sub.startsAt.toISOString() : null,
+      endsAt: sub?.endsAt ? sub.endsAt.toISOString() : null,
       seatLimitStudents: sub?.seatLimitStudents ?? 250,
       seatLimitTeachers: sub?.seatLimitTeachers ?? 25,
+      studentsCount: studentsByOrg.get(org.id) ?? 0,
+      teachersCount: teachersByOrg.get(org.id) ?? 0,
+      membersCount: totalMembersByOrg.get(org.id) ?? 0,
+      classroomsCount: classroomsByOrg.get(org.id) ?? 0,
       createdAt: org.createdAt.toISOString(),
     }));
   } catch (error) {
@@ -128,9 +186,15 @@ export async function createOrganizationWithAdmin(params: {
   name: string;
   city?: string | null;
   stageSummary?: string | null;
+  status?: 'active' | 'trial' | 'suspended';
   planCode?: string;
+  billingCycle?: 'monthly' | 'annual';
   seatLimitStudents?: number;
   seatLimitTeachers?: number;
+  durationDays?: number | null;
+  endsAt?: string | null;
+  adminEmail?: string | null;
+  adminFullName?: string | null;
   creatorUserId: number;
   actorRole: string;
   ipAddress?: string | null;
@@ -139,6 +203,16 @@ export async function createOrganizationWithAdmin(params: {
     return await db.transaction(async (tx) => {
       const slug = slugifyOrgName(params.name);
       const schoolCode = generateSchoolCode();
+      const orgStatus = params.status ?? 'active';
+      const now = new Date();
+
+      let computedEndsAt: Date | null = null;
+      if (params.endsAt) {
+        const parsed = new Date(params.endsAt);
+        if (!Number.isNaN(parsed.getTime())) computedEndsAt = parsed;
+      } else if (params.durationDays && params.durationDays > 0) {
+        computedEndsAt = computeExtendedEndDate(null, params.durationDays, now);
+      }
 
       const [org] = await tx
         .insert(organizations)
@@ -148,7 +222,7 @@ export async function createOrganizationWithAdmin(params: {
           schoolCode,
           city: params.city?.trim() || null,
           stageSummary: params.stageSummary?.trim() || '1-12',
-          status: 'active',
+          status: orgStatus,
         })
         .returning();
 
@@ -157,10 +231,12 @@ export async function createOrganizationWithAdmin(params: {
         .values({
           organizationId: org.id,
           planCode: params.planCode || 'school_pilot',
-          status: 'active',
+          status: orgStatus === 'trial' ? 'trial' : 'active',
           seatLimitStudents: params.seatLimitStudents ?? 250,
           seatLimitTeachers: params.seatLimitTeachers ?? 25,
-          billingCycle: 'annual',
+          billingCycle: params.billingCycle ?? 'annual',
+          startsAt: now,
+          endsAt: computedEndsAt,
         })
         .returning();
 
@@ -172,6 +248,47 @@ export async function createOrganizationWithAdmin(params: {
         invitedByUserId: params.creatorUserId,
       });
 
+      let membersCount = 1;
+
+      // Optional: Invite designated School Principal/Admin in the same transaction
+      const invitedAdminEmail = params.adminEmail?.trim().toLowerCase();
+      if (invitedAdminEmail) {
+        let [adminUser] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.email, invitedAdminEmail))
+          .limit(1);
+
+        if (!adminUser) {
+          const [createdUser] = await tx
+            .insert(users)
+            .values({
+              uid: `pending:${invitedAdminEmail}`,
+              email: invitedAdminEmail,
+              fullName:
+                params.adminFullName?.trim() || invitedAdminEmail.split('@')[0] || 'مدير المدرسة',
+              platformRole: 'standard',
+              status: 'invited',
+            })
+            .returning();
+          adminUser = createdUser;
+        }
+
+        if (adminUser.id !== params.creatorUserId) {
+          await tx
+            .insert(organizationMembers)
+            .values({
+              organizationId: org.id,
+              userId: adminUser.id,
+              role: 'organization_admin',
+              status: adminUser.status === 'active' ? 'active' : 'invited',
+              invitedByUserId: params.creatorUserId,
+            })
+            .onConflictDoNothing();
+          membersCount += 1;
+        }
+      }
+
       await tx.insert(auditLogs).values({
         organizationId: org.id,
         actorUserId: params.creatorUserId,
@@ -179,7 +296,13 @@ export async function createOrganizationWithAdmin(params: {
         action: 'organization.created',
         resourceType: 'organization',
         resourceId: String(org.id),
-        metadataJson: { name: org.name, schoolCode: org.schoolCode, planCode: sub.planCode },
+        metadataJson: {
+          name: org.name,
+          schoolCode: org.schoolCode,
+          planCode: sub.planCode,
+          endsAt: sub.endsAt ? sub.endsAt.toISOString() : null,
+          invitedAdminEmail: invitedAdminEmail ?? null,
+        },
         ipAddress: params.ipAddress ?? null,
       });
 
@@ -192,8 +315,16 @@ export async function createOrganizationWithAdmin(params: {
         stageSummary: org.stageSummary,
         status: org.status,
         planCode: sub.planCode,
+        subscriptionStatus: sub.status,
+        billingCycle: sub.billingCycle,
+        startsAt: sub.startsAt.toISOString(),
+        endsAt: sub.endsAt ? sub.endsAt.toISOString() : null,
         seatLimitStudents: sub.seatLimitStudents,
         seatLimitTeachers: sub.seatLimitTeachers,
+        studentsCount: 0,
+        teachersCount: 0,
+        membersCount,
+        classroomsCount: 0,
         createdAt: org.createdAt.toISOString(),
       };
     });
@@ -208,7 +339,17 @@ export async function updateOrganizationSettings(params: {
   name?: string;
   city?: string | null;
   stageSummary?: string | null;
-  status?: string;
+  status?: 'active' | 'trial' | 'suspended';
+  // Platform Super Admin commercial & duration controls
+  planCode?: 'school_pilot' | 'school_standard' | 'school_enterprise';
+  subscriptionStatus?: 'trial' | 'active' | 'past_due' | 'cancelled';
+  billingCycle?: 'monthly' | 'annual';
+  seatLimitStudents?: number;
+  seatLimitTeachers?: number;
+  startsAt?: string | null;
+  endsAt?: string | null;
+  extendDays?: number;
+  isPlatformSuperAdmin?: boolean;
   actorUserId: number;
   actorRole: string;
   ipAddress?: string | null;
@@ -220,8 +361,12 @@ export async function updateOrganizationSettings(params: {
       };
       if (params.name !== undefined) updates.name = params.name.trim();
       if (params.city !== undefined) updates.city = params.city?.trim() || null;
-      if (params.stageSummary !== undefined) updates.stageSummary = params.stageSummary?.trim() || '1-12';
-      if (params.status !== undefined) updates.status = params.status;
+      if (params.stageSummary !== undefined) {
+        updates.stageSummary = params.stageSummary?.trim() || '1-12';
+      }
+      if (params.status !== undefined && params.isPlatformSuperAdmin) {
+        updates.status = params.status;
+      }
 
       const [updated] = await tx
         .update(organizations)
@@ -233,11 +378,73 @@ export async function updateOrganizationSettings(params: {
         throw new Error('المؤسسة غير موجودة.');
       }
 
-      const [sub] = await tx
+      let [sub] = await tx
         .select()
         .from(subscriptions)
         .where(eq(subscriptions.organizationId, params.organizationId))
         .limit(1);
+
+      const hasSubMutation =
+        params.isPlatformSuperAdmin &&
+        (params.planCode !== undefined ||
+          params.subscriptionStatus !== undefined ||
+          params.billingCycle !== undefined ||
+          params.seatLimitStudents !== undefined ||
+          params.seatLimitTeachers !== undefined ||
+          params.startsAt !== undefined ||
+          params.endsAt !== undefined ||
+          (params.extendDays !== undefined && params.extendDays > 0));
+
+      if (hasSubMutation) {
+        if (!sub) {
+          const [createdSub] = await tx
+            .insert(subscriptions)
+            .values({
+              organizationId: params.organizationId,
+              planCode: params.planCode ?? 'school_pilot',
+              status: params.subscriptionStatus ?? 'active',
+              billingCycle: params.billingCycle ?? 'annual',
+              seatLimitStudents: params.seatLimitStudents ?? 250,
+              seatLimitTeachers: params.seatLimitTeachers ?? 25,
+            })
+            .returning();
+          sub = createdSub;
+        }
+
+        const subUpdates: Partial<typeof subscriptions.$inferInsert> = {
+          updatedAt: new Date(),
+        };
+        if (params.planCode !== undefined) subUpdates.planCode = params.planCode;
+        if (params.subscriptionStatus !== undefined) subUpdates.status = params.subscriptionStatus;
+        if (params.billingCycle !== undefined) subUpdates.billingCycle = params.billingCycle;
+        if (params.seatLimitStudents !== undefined) {
+          subUpdates.seatLimitStudents = params.seatLimitStudents;
+        }
+        if (params.seatLimitTeachers !== undefined) {
+          subUpdates.seatLimitTeachers = params.seatLimitTeachers;
+        }
+        if (params.startsAt !== undefined && params.startsAt) {
+          const parsedStart = new Date(params.startsAt);
+          if (!Number.isNaN(parsedStart.getTime())) subUpdates.startsAt = parsedStart;
+        }
+        if (params.extendDays !== undefined && params.extendDays > 0) {
+          subUpdates.endsAt = computeExtendedEndDate(sub.endsAt, params.extendDays);
+        } else if (params.endsAt !== undefined) {
+          if (params.endsAt === null || params.endsAt === '') {
+            subUpdates.endsAt = null;
+          } else {
+            const parsedEnd = new Date(params.endsAt);
+            if (!Number.isNaN(parsedEnd.getTime())) subUpdates.endsAt = parsedEnd;
+          }
+        }
+
+        const [updatedSub] = await tx
+          .update(subscriptions)
+          .set(subUpdates)
+          .where(eq(subscriptions.id, sub.id))
+          .returning();
+        sub = updatedSub;
+      }
 
       await tx.insert(auditLogs).values({
         organizationId: params.organizationId,
@@ -246,7 +453,15 @@ export async function updateOrganizationSettings(params: {
         action: 'organization.updated',
         resourceType: 'organization',
         resourceId: String(params.organizationId),
-        metadataJson: { name: updated.name, city: updated.city, status: updated.status },
+        metadataJson: {
+          name: updated.name,
+          city: updated.city,
+          stageSummary: updated.stageSummary,
+          status: updated.status,
+          planCode: sub?.planCode ?? null,
+          endsAt: sub?.endsAt ? sub.endsAt.toISOString() : null,
+          extendDays: params.extendDays ?? null,
+        },
         ipAddress: params.ipAddress ?? null,
       });
 
@@ -259,6 +474,10 @@ export async function updateOrganizationSettings(params: {
         stageSummary: updated.stageSummary,
         status: updated.status,
         planCode: sub?.planCode ?? 'school_pilot',
+        subscriptionStatus: sub?.status ?? 'active',
+        billingCycle: sub?.billingCycle ?? 'annual',
+        startsAt: sub?.startsAt ? sub.startsAt.toISOString() : null,
+        endsAt: sub?.endsAt ? sub.endsAt.toISOString() : null,
         seatLimitStudents: sub?.seatLimitStudents ?? 250,
         seatLimitTeachers: sub?.seatLimitTeachers ?? 25,
         createdAt: updated.createdAt.toISOString(),
@@ -267,6 +486,85 @@ export async function updateOrganizationSettings(params: {
   } catch (error) {
     console.error('Failed to update organization:', error);
     throw new Error('تعذّر تحديث إعدادات المؤسسة.', { cause: error });
+  }
+}
+
+export async function deleteOrganizationAsPlatformAdmin(params: {
+  organizationId: number;
+  confirmText: string;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<{ deletedId: number; name: string; schoolCode: string }> {
+  try {
+    return await db.transaction(async (tx) => {
+      const [org] = await tx
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, params.organizationId))
+        .limit(1);
+
+      if (!org) {
+        throw new Error('ORG_NOT_FOUND:المؤسسة المطلوب حذفها غير موجودة.');
+      }
+
+      if (
+        !matchesOrganizationDeleteConfirmation(params.confirmText, {
+          schoolCode: org.schoolCode,
+          name: org.name,
+        })
+      ) {
+        throw new Error(
+          `CONFIRM_MISMATCH:نص التأكيد لا يطابق رمز المدرسة (${org.schoolCode}) أو اسمها.`
+        );
+      }
+
+      const [memberCountRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(organizationMembers)
+        .where(eq(organizationMembers.organizationId, org.id));
+
+      const [classroomCountRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(classrooms)
+        .where(eq(classrooms.organizationId, org.id));
+
+      // Preserve an immutable platform-level audit record before cascading delete
+      await tx.insert(auditLogs).values({
+        organizationId: null,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'organization.deleted',
+        resourceType: 'organization',
+        resourceId: String(org.id),
+        metadataJson: {
+          deletedOrgId: org.id,
+          name: org.name,
+          schoolCode: org.schoolCode,
+          city: org.city,
+          membersCount: memberCountRow?.count ?? 0,
+          classroomsCount: classroomCountRow?.count ?? 0,
+        },
+        ipAddress: params.ipAddress ?? null,
+      });
+
+      await tx.delete(organizations).where(eq(organizations.id, org.id));
+
+      return {
+        deletedId: org.id,
+        name: org.name,
+        schoolCode: org.schoolCode,
+      };
+    });
+  } catch (error) {
+    console.error('Failed to delete organization:', error);
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('ORG_NOT_FOUND:') || error.message.startsWith('CONFIRM_MISMATCH:'))
+    ) {
+      throw error;
+    }
+    throw new Error('تعذّر حذف المؤسسة من قاعدة البيانات.', { cause: error });
   }
 }
 

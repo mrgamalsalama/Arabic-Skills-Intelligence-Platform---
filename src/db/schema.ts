@@ -606,6 +606,22 @@ export const userOnboardingProgress = pgTable(
   ]
 );
 
+// 23. platform_admin_security (Dedicated Platform Super Admin PIN hash, lockout state, and token revocation)
+export const platformAdminSecurity = pgTable(
+  'platform_admin_security',
+  {
+    id: serial('id').primaryKey(),
+    ownerEmail: text('owner_email').notNull().unique(),
+    pinHash: text('pin_hash').notNull(),
+    failedAttempts: integer('failed_attempts').notNull().default(0),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    sessionRevokedBefore: timestamp('session_revoked_before', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('uq_platform_admin_security_email').on(table.ownerEmail)]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

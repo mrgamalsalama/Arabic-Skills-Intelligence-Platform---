@@ -1,8 +1,16 @@
 import type { NextFunction, Request, Response } from 'express';
 import { isTransientDbError } from '../db/index.ts';
+import {
+  isPlatformOwnerEmail,
+  verifyAdminElevationToken,
+} from '../lib/adminSecurity.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { getAdminSecurityRecord } from '../repositories/adminSecurityRepository.ts';
 import { recordAuditLog } from '../repositories/auditRepository.ts';
-import { getUserOrgMembership } from '../repositories/organizationsRepository.ts';
+import {
+  getOrganizationStatusById,
+  getUserOrgMembership,
+} from '../repositories/organizationsRepository.ts';
 import { syncAuthenticatedUser } from '../repositories/usersRepository.ts';
 import { hasPermission, type Permission, type UserRole } from '../shared/rbac.ts';
 import type { UserProfileDto } from '../shared/types.ts';
@@ -75,7 +83,11 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 }
 
 export function requirePlatformAdmin(req: AuthRequest, res: Response, next: NextFunction) {
-  if (!req.authUser || req.authUser.platformRole !== 'platform_super_admin') {
+  if (
+    !req.authUser ||
+    req.authUser.platformRole !== 'platform_super_admin' ||
+    !isPlatformOwnerEmail(req.authUser.email)
+  ) {
     if (req.authUser) {
       void recordAuditLog({
         actorUserId: req.authUser.id,
@@ -86,7 +98,64 @@ export function requirePlatformAdmin(req: AuthRequest, res: Response, next: Next
         ipAddress: extractClientIp(req),
       });
     }
-    return res.status(403).json({ error: 'هذه الصلاحية مخصصة لمدير المنصة العام فقط.' });
+    return res.status(403).json({ error: 'هذه الصلاحية مخصصة حصريًا لمدير المنصة العام.' });
+  }
+  return next();
+}
+
+export async function requireAdminElevation(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) {
+  if (
+    !req.authUser ||
+    req.authUser.platformRole !== 'platform_super_admin' ||
+    !isPlatformOwnerEmail(req.authUser.email)
+  ) {
+    return res.status(403).json({ error: 'هذه الصلاحية مخصصة حصريًا لمدير المنصة العام.' });
+  }
+
+  const rawToken = req.header('x-admin-elevation-token');
+  try {
+    const securityRecord = await getAdminSecurityRecord(req.authUser.email);
+    const verification = verifyAdminElevationToken(rawToken, {
+      userId: req.authUser.id,
+      uid: req.authUser.uid,
+      email: req.authUser.email,
+      revokedBeforeMs: securityRecord?.sessionRevokedBefore?.getTime() ?? null,
+    });
+
+    if (!verification.valid) {
+      return res.status(403).json({
+        error: 'يتطلب هذا الإجراء تفعيل جلسة مدير المنصة عبر رمز الأمان الشخصي (PIN).',
+        code: 'ADMIN_PIN_REQUIRED',
+      });
+    }
+
+    return next();
+  } catch (error) {
+    console.error('Admin elevation verification error:', error);
+    if (isTransientDbError(error)) {
+      return res.status(503).json({
+        error: 'جاري إعادة الاتصال بقاعدة البيانات، يرجى المحاولة بعد لحظات.',
+      });
+    }
+    return res.status(500).json({ error: 'تعذّر التحقق من جلسة الأمان الإدارية.' });
+  }
+}
+
+export function requireAdminElevationIfSuperAdmin(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+) {
+  if (
+    req.authUser &&
+    req.authUser.platformRole === 'platform_super_admin' &&
+    isPlatformOwnerEmail(req.authUser.email)
+  ) {
+    return void requireAdminElevation(req, res, next);
   }
   return next();
 }
@@ -131,6 +200,16 @@ export async function requireTenantAccess(
       });
       return res.status(403).json({
         error: 'غير مصرح لك بالوصول إلى بيانات هذه المؤسسة.',
+      });
+    }
+
+    const orgRecord = await getOrganizationStatusById(orgId);
+    if (!orgRecord) {
+      return res.status(404).json({ error: 'المؤسسة المطلوبة غير موجودة.' });
+    }
+    if (orgRecord.status === 'suspended') {
+      return res.status(403).json({
+        error: 'تم إيقاف هذه المؤسسة مؤقتًا من قِبل إدارة المنصة. يرجى التواصل مع الدعم الفني.',
       });
     }
 

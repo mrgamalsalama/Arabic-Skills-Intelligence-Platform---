@@ -1,7 +1,11 @@
 import { BookOpen, ShieldCheck, Layers, Compass } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 
-export function SignInScreen() {
+interface SignInScreenProps {
+  onOpenAdminPortal?: () => void;
+}
+
+export function SignInScreen({ onOpenAdminPortal }: SignInScreenProps) {
   const { loginWithGoogle, signingIn, error } = useAuth();
 
   return (
@@ -74,9 +78,19 @@ export function SignInScreen() {
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-500 pt-4 border-t border-slate-100">
+        <div className="flex items-center justify-between gap-4 text-xs text-slate-500 pt-4 border-t border-slate-100">
           <span>نظام التعليم التكيفي للغة العربية</span>
-          <span>بنية متعددة المؤسسات · RTL</span>
+          {onOpenAdminPortal ? (
+            <button
+              type="button"
+              onClick={onOpenAdminPortal}
+              className="text-slate-500 hover:text-[#0F5C5C] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              بوابة مدير المنصة العام
+            </button>
+          ) : (
+            <span>بنية متعددة المؤسسات · RTL</span>
+          )}
         </div>
       </div>
 
