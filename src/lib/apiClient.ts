@@ -7,6 +7,16 @@ import type {
 } from '../shared/mastery.ts';
 import type { OrgRole, UserRole } from '../shared/rbac.ts';
 import type {
+  BulkImportResponseDto,
+  DuplicateStrategy,
+  RawBulkMemberRow,
+} from '../shared/bulkImport.ts';
+import type {
+  AiFeedbackItemDto,
+  AiFeedbackListResponseDto,
+  AiQuestionDraftResponseDto,
+  AiStudentExplainResponseDto,
+  AiTeacherSummaryResponseDto,
   AssignmentDetailDto,
   AssignmentSummaryDto,
   AuditLogDto,
@@ -16,8 +26,10 @@ import type {
   OnboardingProgressDto,
   OrgMemberDto,
   OrganizationOverviewDto,
+  OrganizationSubscriptionDetailDto,
   OrganizationSummaryDto,
   ParentPortalDashboardDto,
+  PlatformCommercialSummaryDto,
   PracticeDashboardDto,
   PracticeSessionStateDto,
   PracticeSubmitResultDto,
@@ -31,6 +43,7 @@ import type {
   TeacherDashboardDto,
   TeacherRemediationPlanDto,
   TeacherStudentDetailDto,
+  TracksWorkspaceDto,
 } from '../shared/types.ts';
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -132,6 +145,21 @@ export const apiClient = {
     }
   ) =>
     apiRequest<{ member: OrgMemberDto }>(`/api/organizations/${orgId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  bulkImportMembers: (
+    orgId: number,
+    input: {
+      rows: RawBulkMemberRow[];
+      dryRun: boolean;
+      duplicateStrategy: DuplicateStrategy;
+      autoCreateClassrooms: boolean;
+      academicYear?: string;
+    }
+  ) =>
+    apiRequest<BulkImportResponseDto>(`/api/organizations/${orgId}/members/bulk-import`, {
       method: 'POST',
       body: JSON.stringify(input),
     }),
@@ -619,4 +647,116 @@ export const apiClient = {
       `/api/organizations/${orgId}/reports/executive${qs}`
     );
   },
+
+  // Phase 8: Cumulative Educational Tracks & Commercial Subscriptions APIs
+  getTracksOverview: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ workspace: TracksWorkspaceDto }>(`/api/tracks/overview${qs}`);
+  },
+
+  updateMyPrimaryTrack: (input: {
+    organizationId: number;
+    primaryTrack: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar';
+  }) =>
+    apiRequest<{ primaryTrack: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar' }>(
+      '/api/tracks/my-track',
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  getPlatformCommercialOverview: () =>
+    apiRequest<{ overview: PlatformCommercialSummaryDto }>('/api/subscriptions/platform-overview'),
+
+  getOrganizationSubscription: (orgId: number) =>
+    apiRequest<{ subscription: OrganizationSubscriptionDetailDto }>(
+      `/api/organizations/${orgId}/subscription`
+    ),
+
+  updateOrganizationSubscription: (
+    orgId: number,
+    input: {
+      planCode: 'school_pilot' | 'school_standard' | 'school_enterprise';
+      status: 'trial' | 'active' | 'past_due' | 'cancelled';
+      seatLimitStudents: number;
+      seatLimitTeachers: number;
+      billingCycle: 'monthly' | 'annual';
+      endsAt?: string | null;
+    }
+  ) =>
+    apiRequest<{ subscription: OrganizationSubscriptionDetailDto }>(
+      `/api/organizations/${orgId}/subscription`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  // Phase 7: Server-Side Gemini AI Tutor & Educational Assistant APIs
+  requestStudentAiExplanation: (input: {
+    organizationId?: number | null;
+    skillId: number;
+    questionId?: number | null;
+    sessionType?: SessionType | null;
+    feedbackType: 'hint' | 'explanation' | 'rule_simplification';
+    errorType?: string | null;
+    studentQuestion?: string | null;
+  }) =>
+    apiRequest<AiStudentExplainResponseDto>('/api/ai/student/explain', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? null,
+        skillId: input.skillId,
+        questionId: input.questionId ?? null,
+        sessionType: input.sessionType ?? null,
+        feedbackType: input.feedbackType,
+        errorType: input.errorType ?? null,
+        studentQuestion: input.studentQuestion ?? null,
+      }),
+    }),
+
+  generateTeacherClassroomSummary: (input: { organizationId: number; classroomId: number }) =>
+    apiRequest<AiTeacherSummaryResponseDto>('/api/ai/teacher/classroom-summary', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  generateAiQuestionDraft: (input: {
+    organizationId?: number | null;
+    skillId: number;
+    questionType: 'mcq' | 'true_false' | 'fill_blank' | 'error_spotting';
+    difficultyLevel: number;
+    gradeBand: '1-3' | '4-6' | '7-9' | '10-12';
+  }) =>
+    apiRequest<AiQuestionDraftResponseDto>('/api/ai/questions/generate-draft', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  listAiFeedback: (params?: { organizationId?: number | null; feedbackType?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.feedbackType && params.feedbackType !== 'all')
+      qs.set('feedbackType', params.feedbackType);
+    const str = qs.toString();
+    return apiRequest<AiFeedbackListResponseDto>(`/api/ai/feedback${str ? `?${str}` : ''}`);
+  },
+
+  rateAiFeedback: (
+    feedbackId: number,
+    input: {
+      organizationId?: number | null;
+      qualityRating: number;
+      reportedIssue?: string | null;
+    }
+  ) =>
+    apiRequest<{ feedback: AiFeedbackItemDto }>(`/api/ai/feedback/${feedbackId}/rate`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? null,
+        qualityRating: input.qualityRating,
+        reportedIssue: input.reportedIssue ?? null,
+      }),
+    }),
 };

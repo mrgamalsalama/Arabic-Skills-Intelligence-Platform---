@@ -13,6 +13,7 @@ import {
   users,
 } from '../db/schema.ts';
 import type { OrgRole } from '../shared/rbac.ts';
+import { canAddSeatForRole } from '../shared/commercialTracks.ts';
 import type {
   ClassroomDto,
   MembershipDto,
@@ -473,6 +474,51 @@ export async function addOrInviteOrganizationMember(params: {
         )
         .limit(1);
 
+      const isNewSeatForRole =
+        !existingMembership[0] || existingMembership[0].role !== params.role;
+
+      if (params.role === 'student' || params.role === 'teacher') {
+        const [subRow] = await tx
+          .select()
+          .from(subscriptions)
+          .where(eq(subscriptions.organizationId, params.organizationId))
+          .limit(1);
+
+        const [studentCountRow] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(organizationMembers)
+          .where(
+            and(
+              eq(organizationMembers.organizationId, params.organizationId),
+              eq(organizationMembers.role, 'student')
+            )
+          );
+
+        const [teacherCountRow] = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(organizationMembers)
+          .where(
+            and(
+              eq(organizationMembers.organizationId, params.organizationId),
+              eq(organizationMembers.role, 'teacher')
+            )
+          );
+
+        const quotaCheck = canAddSeatForRole({
+          role: params.role,
+          isNewSeatForRole,
+          currentStudents: studentCountRow?.count ?? 0,
+          seatLimitStudents: subRow?.seatLimitStudents ?? 250,
+          currentTeachers: teacherCountRow?.count ?? 0,
+          seatLimitTeachers: subRow?.seatLimitTeachers ?? 25,
+          subscriptionStatus: subRow?.status ?? 'active',
+        });
+
+        if (!quotaCheck.allowed) {
+          throw new Error(`SEAT_QUOTA_EXCEEDED:${quotaCheck.reason}`);
+        }
+      }
+
       let memberRow: typeof organizationMembers.$inferSelect;
       if (existingMembership[0]) {
         const [updated] = await tx
@@ -570,6 +616,9 @@ export async function addOrInviteOrganizationMember(params: {
     });
   } catch (error) {
     console.error('Failed to add/invite org member:', error);
+    if (error instanceof Error && error.message.startsWith('SEAT_QUOTA_EXCEEDED:')) {
+      throw error;
+    }
     throw new Error('تعذّر إضافة العضو إلى المؤسسة.', { cause: error });
   }
 }

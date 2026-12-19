@@ -5,15 +5,18 @@ import {
   Building2,
   ClipboardList,
   Compass,
+  CreditCard,
   Eye,
   FileCheck2,
   GraduationCap,
   HeartHandshake,
   HelpCircle,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Shield,
+  Sparkles,
   Target,
   Users,
   X,
@@ -33,11 +36,14 @@ const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
   teacher: 'لوحة المعلم والواجبات',
   practice: 'التدريب التكيفي',
+  ai_tutor: 'المرشد الذكي التربوي',
+  tracks: 'المسارات التعليمية',
   parent: 'بوابة ولي الأمر',
   reports: 'التقارير والتحليلات',
   skills: 'خريطة المهارات',
   questions: 'بنك الأسئلة',
   organizations: 'المؤسسات والمدارس',
+  subscriptions: 'الاشتراكات والباقات',
   members: 'الأعضاء والصلاحيات',
   classrooms: 'الفصول الدراسية',
   audit: 'سجل الأحداث',
@@ -93,6 +99,12 @@ export function AppShell({
       visible: activeRole === 'student' || activeRole === 'platform_super_admin',
     },
     {
+      id: 'ai_tutor',
+      label: 'المرشد الذكي',
+      icon: Sparkles,
+      visible: activeRole !== 'parent',
+    },
+    {
       id: 'parent',
       label: 'بوابة ولي الأمر',
       icon: HeartHandshake,
@@ -103,6 +115,12 @@ export function AppShell({
       label: 'التقارير والتحليلات',
       icon: BarChart3,
       visible: hasPermission(activeRole, 'org:view_reports'),
+    },
+    {
+      id: 'tracks',
+      label: 'المسارات التعليمية',
+      icon: Layers,
+      visible: true,
     },
     {
       id: 'skills',
@@ -125,6 +143,14 @@ export function AppShell({
       icon: Building2,
       visible:
         hasPermission(activeRole, 'platform:manage_organizations') ||
+        hasPermission(activeRole, 'org:manage_settings'),
+    },
+    {
+      id: 'subscriptions',
+      label: 'الاشتراكات والباقات',
+      icon: CreditCard,
+      visible:
+        hasPermission(activeRole, 'platform:manage_subscriptions') ||
         hasPermission(activeRole, 'org:manage_settings'),
     },
     {

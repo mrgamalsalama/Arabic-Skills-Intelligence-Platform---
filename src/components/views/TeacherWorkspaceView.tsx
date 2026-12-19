@@ -10,7 +10,9 @@ import {
   GraduationCap,
   Plus,
   Search,
+  Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
@@ -22,11 +24,13 @@ import {
   type RemediationStatus,
 } from '../../shared/teacherAnalytics.ts';
 import type {
+  AiFeedbackItemDto,
   AssignmentSummaryDto,
   SkillSummaryDto,
   TeacherDashboardDto,
   TeacherRemediationPlanDto,
 } from '../../shared/types.ts';
+import { AiFeedbackRatingBar } from '../ai/AiFeedbackRatingBar.tsx';
 import { AssignmentComposerModal } from '../teacher/AssignmentComposerModal.tsx';
 import { AssignmentDetailDrawer } from '../teacher/AssignmentDetailDrawer.tsx';
 import { RemediationModal } from '../teacher/RemediationModal.tsx';
@@ -73,6 +77,14 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
     skillId: number | null;
   }>({ studentId: null, skillId: null });
   const [busyPlanId, setBusyPlanId] = useState<number | null>(null);
+
+  // Phase 7: AI Classroom Diagnostic Summary
+  const [aiSummaryBusy, setAiSummaryBusy] = useState(false);
+  const [aiSummaryError, setAiSummaryError] = useState<string | null>(null);
+  const [aiSummaryResult, setAiSummaryResult] = useState<{
+    classroomName: string;
+    feedback: AiFeedbackItemDto;
+  } | null>(null);
 
   const canMutateAssignments =
     activeRole === 'platform_super_admin' ||
@@ -122,10 +134,35 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
 
-  // Reset classroom filter when switching organization
+  // Reset classroom filter & AI summary when switching organization
   useEffect(() => {
     setSelectedClassroomId(null);
+    setAiSummaryResult(null);
+    setAiSummaryError(null);
   }, [activeOrgId]);
+
+  const handleGenerateAiClassroomSummary = async () => {
+    if (activeOrgId === null || !dashboard || dashboard.classrooms.length === 0) return;
+    const targetClassroomId = selectedClassroomId ?? dashboard.classrooms[0].id;
+    setAiSummaryBusy(true);
+    setAiSummaryError(null);
+    try {
+      const res = await apiClient.generateTeacherClassroomSummary({
+        organizationId: activeOrgId,
+        classroomId: targetClassroomId,
+      });
+      setAiSummaryResult({
+        classroomName: res.classroomName,
+        feedback: res.feedback,
+      });
+    } catch (err) {
+      setAiSummaryError(
+        err instanceof Error ? err.message : 'تعذّر توليد الملخص الذكي للفصل حاليًا.'
+      );
+    } finally {
+      setAiSummaryBusy(false);
+    }
+  };
 
   const handleOpenAssignmentComposer = (prefillSkillId: number | null = null) => {
     setComposerPrefillSkillId(prefillSkillId);
@@ -224,6 +261,18 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
             </select>
           )}
 
+          {hasClassrooms && (
+            <button
+              type="button"
+              disabled={aiSummaryBusy}
+              onClick={() => void handleGenerateAiClassroomSummary()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{aiSummaryBusy ? 'جاري تحليل الفصل...' : 'ملخص ذكي لتوصيات الفصل'}</span>
+            </button>
+          )}
+
           {canMutateAssignments && hasClassrooms && (
             <button
               type="button"
@@ -236,6 +285,49 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
           )}
         </div>
       </div>
+
+      {aiSummaryError && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs leading-relaxed"
+        >
+          {aiSummaryError}
+        </div>
+      )}
+
+      {aiSummaryResult && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F5C5C]">
+                <Sparkles className="w-4 h-4" />
+                <span>توصية المرشد الذكي للفصل</span>
+              </div>
+              <h2 className="font-display text-base font-bold text-slate-900 mt-0.5">
+                ملخص فجوات وخطة التدخل — {aiSummaryResult.classroomName}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiSummaryResult(null)}
+              className="p-1.5 text-slate-400 hover:text-slate-800 rounded-lg cursor-pointer"
+              aria-label="إخفاء الملخص الذكي"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-sm text-slate-800 leading-8 whitespace-pre-wrap">
+            {aiSummaryResult.feedback.responseText}
+          </p>
+          <AiFeedbackRatingBar
+            feedback={aiSummaryResult.feedback}
+            organizationId={activeOrgId}
+            onUpdated={(updated) =>
+              setAiSummaryResult((prev) => (prev ? { ...prev, feedback: updated } : null))
+            }
+          />
+        </section>
+      )}
 
       {error && (
         <div

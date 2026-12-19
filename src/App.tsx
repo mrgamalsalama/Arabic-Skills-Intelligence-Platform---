@@ -14,13 +14,18 @@ import { AuditLogsView } from './components/views/AuditLogsView.tsx';
 import { TeacherWorkspaceView } from './components/views/TeacherWorkspaceView.tsx';
 import { ParentPortalView } from './components/views/ParentPortalView.tsx';
 import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.tsx';
+import { TracksHubView } from './components/views/TracksHubView.tsx';
+import { SubscriptionsView } from './components/views/SubscriptionsView.tsx';
+import { AiTutorView } from './components/views/AiTutorView.tsx';
 import { hasPermission } from './shared/rbac.ts';
+import type { TrackType } from './shared/skills.ts';
 
 function PlatformWorkspace() {
   const { firebaseUser, profile, activeOrgId, activeRole, loading, error, refreshSession } =
     useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('overview');
   const [skillsSubjectFilter, setSkillsSubjectFilter] = useState<string>('all');
+  const [selectedTrackParam, setSelectedTrackParam] = useState<TrackType | undefined>(undefined);
   const [questionsSkillFilter, setQuestionsSkillFilter] = useState<number | undefined>(undefined);
   const [practiceSkillFilter, setPracticeSkillFilter] = useState<number | undefined>(undefined);
   const [manualOnboardingSignal, setManualOnboardingSignal] = useState(0);
@@ -81,11 +86,21 @@ function PlatformWorkspace() {
   const canAccessPractice =
     activeRole === 'student' || activeRole === 'platform_super_admin';
 
-  const handleNavigate = (section: NavSection, subjectCode?: string) => {
-    if (section === 'skills' && subjectCode) {
-      setSkillsSubjectFilter(subjectCode);
+  const handleNavigate = (section: NavSection, param?: string) => {
+    if (section === 'skills' && param) {
+      setSkillsSubjectFilter(param);
     } else if (section === 'skills') {
       setSkillsSubjectFilter('all');
+    }
+    if (
+      section === 'tracks' &&
+      (param === 'micro_skills' ||
+        param === 'linguistic_foundations' ||
+        param === 'graded_grammar')
+    ) {
+      setSelectedTrackParam(param);
+    } else if (section === 'tracks') {
+      setSelectedTrackParam(undefined);
     }
     if (section === 'questions') {
       setQuestionsSkillFilter(undefined);
@@ -120,6 +135,9 @@ function PlatformWorkspace() {
     if (activeSection === 'practice' && canAccessPractice) {
       return <PracticeHubView initialSkillId={practiceSkillFilter} />;
     }
+    if (activeSection === 'ai_tutor' && activeRole !== 'parent') {
+      return <AiTutorView onNavigate={(sec) => handleNavigate(sec)} />;
+    }
     if (
       activeSection === 'parent' &&
       (activeRole === 'parent' || activeRole === 'platform_super_admin')
@@ -128,6 +146,15 @@ function PlatformWorkspace() {
     }
     if (activeSection === 'reports' && hasPermission(activeRole, 'org:view_reports')) {
       return <ExecutiveReportsView />;
+    }
+    if (activeSection === 'tracks') {
+      return (
+        <TracksHubView
+          initialTrack={selectedTrackParam}
+          onStartSkillPractice={canAccessPractice ? handleStartSkillPractice : undefined}
+          onOpenSkillsMap={(subjectCode) => handleNavigate('skills', subjectCode)}
+        />
+      );
     }
     if (activeSection === 'skills') {
       return (
@@ -147,6 +174,13 @@ function PlatformWorkspace() {
         hasPermission(activeRole, 'org:manage_settings'))
     ) {
       return <OrganizationsView />;
+    }
+    if (
+      activeSection === 'subscriptions' &&
+      (hasPermission(activeRole, 'platform:manage_subscriptions') ||
+        hasPermission(activeRole, 'org:manage_settings'))
+    ) {
+      return <SubscriptionsView />;
     }
     if (
       activeSection === 'members' &&

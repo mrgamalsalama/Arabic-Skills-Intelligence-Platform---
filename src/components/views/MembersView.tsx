@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, UserPlus, Users } from 'lucide-react';
+import { FileSpreadsheet, Search, UserPlus, Users } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
 import { ORG_ROLES, ROLE_METADATA, hasPermission, type OrgRole } from '../../shared/rbac.ts';
 import type { OrgMemberDto } from '../../shared/types.ts';
+import { BulkMembersImportModal } from '../members/BulkMembersImportModal.tsx';
 
 export function MembersView() {
   const { activeOrgId, activeOrgName, activeRole } = useAuth();
@@ -23,6 +24,7 @@ export function MembersView() {
   const [gradeLevel, setGradeLevel] = useState(4);
   const [specialization, setSpecialization] = useState('اللغة العربية');
   const [submitting, setSubmitting] = useState(false);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
 
   const canManage = hasPermission(activeRole, 'org:manage_members');
 
@@ -137,14 +139,27 @@ export function MembersView() {
 
   return (
     <div className="space-y-8">
-      <div className="pb-6 border-b border-slate-200">
-        <p className="text-xs font-medium text-[#0F5C5C] mb-1">{activeOrgName}</p>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          إدارة المستخدمين والأدوار (RBAC)
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          إضافة المعلمين والطلاب والمشرفين وأولياء الأمور ضمن نطاق المؤسسة النشطة مع عزل كامل للصلاحيات.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+        <div>
+          <p className="text-xs font-medium text-[#0F5C5C] mb-1">{activeOrgName}</p>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            إدارة المستخدمين والأدوار (RBAC)
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            إضافة المعلمين والطلاب والمشرفين وأولياء الأمور فرديًا أو دفعة واحدة عبر شيت Excel ضمن نطاق المؤسسة النشطة.
+          </p>
+        </div>
+
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => setBulkModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>استيراد جماعي (Excel / CSV)</span>
+          </button>
+        )}
       </div>
 
       {feedback && (
@@ -428,6 +443,21 @@ export function MembersView() {
           </div>
         )}
       </section>
+
+      {bulkModalOpen && activeOrgId && (
+        <BulkMembersImportModal
+          organizationId={activeOrgId}
+          organizationName={activeOrgName ?? 'المؤسسة النشطة'}
+          onClose={() => setBulkModalOpen(false)}
+          onImported={() => {
+            void fetchMembers();
+            setFeedback({
+              type: 'success',
+              text: 'تم تحديث قائمة أعضاء المؤسسة بعد تنفيذ الاستيراد الجماعي.',
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

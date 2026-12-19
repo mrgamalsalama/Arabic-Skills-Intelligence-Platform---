@@ -18,11 +18,14 @@ export type NavSection =
   | 'overview'
   | 'teacher'
   | 'practice'
+  | 'ai_tutor'
+  | 'tracks'
   | 'parent'
   | 'reports'
   | 'skills'
   | 'questions'
   | 'organizations'
+  | 'subscriptions'
   | 'members'
   | 'classrooms'
   | 'audit';
@@ -411,6 +414,29 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
+            {(hasPermission(activeRole, 'platform:manage_subscriptions') ||
+              hasPermission(activeRole, 'org:manage_settings')) && (
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    الاشتراكات والباقات وسعة المقاعد
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    متابعة إشغال مقاعد الطلاب والمعلمين، إدارة حدود الباقات التجارية، وتصدير الملخص
+                    التجاري.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('subscriptions')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>إدارة الاشتراكات</span>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {hasPermission(activeRole, 'org:manage_members') && activeOrgId !== null && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
@@ -589,9 +615,20 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
             </div>
           </div>
 
-          <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
-            <span>المرشد الذكي (الخادم فقط)</span>
-            <span>مجدول للتفعيل في المرحلة السابعة</span>
+          <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
+            <span>المرشد الذكي التربوي (معالجة آمنة عبر الخادم)</span>
+            {activeRole !== 'parent' ? (
+              <button
+                type="button"
+                onClick={() => onNavigate('ai_tutor')}
+                className="inline-flex items-center gap-1 font-medium text-[#0F5C5C] hover:text-[#0B4747] cursor-pointer"
+              >
+                <span>فتح المرشد الذكي</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <span className="text-[#15803D] font-medium">مفعّل لمساحة تدريب الطالب</span>
+            )}
           </div>
         </div>
       </section>
@@ -646,45 +683,87 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
         </div>
       </section>
 
-      {/* Three Future Integrated Educational Tracks */}
+      {/* Three Integrated Educational Tracks */}
       <section
         className="bg-white border border-slate-200 rounded-xl p-6"
         data-tour-id="tracks-section"
       >
-        <div className="flex items-center gap-2 mb-4">
-          <Layers className="w-4 h-4 text-[#0F5C5C]" />
-          <h2 className="font-display text-base font-semibold text-slate-900">
-            المسارات التعليمية الثلاثة القابلة للربط بخريطة المهارات
-          </h2>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2">
+            <Layers className="w-4 h-4 text-[#0F5C5C]" />
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              المسارات التعليمية الثلاثة المرتبطة بخريطة المهارات
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('tracks', 'graded_grammar')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C5C] hover:text-[#0B4747] cursor-pointer"
+          >
+            <span>استعراض جميع المسارات</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
         </div>
         <div className="grid md:grid-cols-3 gap-4 text-sm">
-          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
-            <div className="font-display font-semibold text-slate-900 mb-1">
-              ١. مسار المهارات المصغرة والتدريب المستمر
+          <button
+            type="button"
+            onClick={() => onNavigate('tracks', 'micro_skills')}
+            className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/80 hover:border-teal-300 text-right flex flex-col justify-between transition-colors cursor-pointer"
+          >
+            <div>
+              <div className="font-display font-semibold text-slate-900 mb-1">
+                ١. مسار المهارات المصغرة والتدريب المستمر
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                تدريب تكيفي دقيق على مهارات قابلة للقياس مع تحقق مستقل من الإتقان وتوجيه علاجي
+                للمهارات السابقة.
+              </p>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              تدريب تكيفي دقيق على مهارات قابلة للقياس مع تحقق مستقل من الإتقان وتوجيه علاجي
-              للمهارات السابقة.
-            </p>
-          </div>
-          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
-            <div className="font-display font-semibold text-slate-900 mb-1">
-              ٢. مسار بناء الملكات اللغوية
+            <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
+              <span>فتح المسار</span>
+              <ArrowLeft className="w-3 h-3" />
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              مقررات منظمة ذات طبيعة تأسيسية وتراكمية محكمة البناء والتدرج، مرتبطة برموز المهارات
-              دون الخلط معها.
-            </p>
-          </div>
-          <div className="p-4 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
-            <div className="font-display font-semibold text-slate-900 mb-1">
-              ٣. مسار النحو المتدرج (٣ مستويات)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('tracks', 'linguistic_foundations')}
+            className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/80 hover:border-teal-300 text-right flex flex-col justify-between transition-colors cursor-pointer"
+          >
+            <div>
+              <div className="font-display font-semibold text-slate-900 mb-1">
+                ٢. مسار بناء الملكات اللغوية
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                مقررات منظمة ذات طبيعة تأسيسية وتراكمية محكمة البناء والتدرج، مرتبطة برموز المهارات
+                دون الخلط معها.
+              </p>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              بناء نحوي متدرج عبر ثلاثة مستويات منضبطة: تأسيسي، ومتوسط، ومتقدم، قابل للربط
-              بالمتطلبات السابقة.
-            </p>
-          </div>
+            <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
+              <span>فتح المسار</span>
+              <ArrowLeft className="w-3 h-3" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('tracks', 'graded_grammar')}
+            className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/80 hover:border-teal-300 text-right flex flex-col justify-between transition-colors cursor-pointer"
+          >
+            <div>
+              <div className="font-display font-semibold text-slate-900 mb-1">
+                ٣. مسار النحو المتدرج (٣ مستويات)
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                بناء نحوي متدرج عبر ثلاثة مستويات منضبطة: تأسيسي، ومتوسط، ومتقدم، قابل للربط
+                بالمتطلبات السابقة.
+              </p>
+            </div>
+            <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
+              <span>فتح المستويات الثلاثة</span>
+              <ArrowLeft className="w-3 h-3" />
+            </div>
+          </button>
         </div>
       </section>
     </div>

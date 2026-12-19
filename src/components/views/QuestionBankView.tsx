@@ -29,6 +29,7 @@ import type {
 } from '../../shared/types.ts';
 import { QuestionDetailDrawer } from '../questions/QuestionDetailDrawer.tsx';
 import { QuestionEditorModal } from '../questions/QuestionEditorModal.tsx';
+import { AiQuestionDraftModal } from '../questions/AiQuestionDraftModal.tsx';
 
 interface QuestionBankViewProps {
   initialSkillId?: number;
@@ -37,7 +38,7 @@ interface QuestionBankViewProps {
 type QueueTab = 'all' | 'pending_review' | 'approved_published' | 'needs_revision' | 'ai_generated';
 
 export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
-  const { activeRole, subjects } = useAuth();
+  const { activeOrgId, activeRole, subjects } = useAuth();
 
   const canManage = hasPermission(activeRole, 'platform:manage_central_content');
   const canReview = canManage || hasPermission(activeRole, 'academic:review_content');
@@ -63,6 +64,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
   // Drawer & Editor
   const [activeQuestion, setActiveQuestion] = useState<QuestionDto | null>(null);
   const [editorQuestion, setEditorQuestion] = useState<QuestionDto | null | undefined>(undefined);
+  const [aiDraftModalOpen, setAiDraftModalOpen] = useState(false);
 
   useEffect(() => {
     setSkillFilter(initialSkillId ? String(initialSkillId) : 'all');
@@ -172,15 +174,29 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
           </p>
         </div>
 
-        {canManage && (
-          <button
-            type="button"
-            onClick={() => setEditorQuestion(null)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>إضافة سؤال جديد</span>
-          </button>
+        {(canReview || canManage) && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {canReview && (
+              <button
+                type="button"
+                onClick={() => setAiDraftModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>توليد مسودة بالذكاء الاصطناعي</span>
+              </button>
+            )}
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => setEditorQuestion(null)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة سؤال جديد</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -492,6 +508,21 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
           defaultSkillId={skillFilter !== 'all' ? Number(skillFilter) : undefined}
           onClose={() => setEditorQuestion(undefined)}
           onSaved={handleQuestionMutated}
+        />
+      )}
+
+      {/* AI Question Draft Generator Modal (Mandatory Human Review Gate) */}
+      {aiDraftModalOpen && (
+        <AiQuestionDraftModal
+          organizationId={activeOrgId}
+          skills={skills}
+          defaultSkillId={skillFilter !== 'all' ? Number(skillFilter) : undefined}
+          onClose={() => setAiDraftModalOpen(false)}
+          onGenerated={(created) => {
+            setAiDraftModalOpen(false);
+            setQueueTab('pending_review');
+            handleQuestionMutated(created);
+          }}
         />
       )}
     </div>

@@ -9,10 +9,12 @@ import {
   Compass,
   Lightbulb,
   ShieldCheck,
+  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient.ts';
+import { canUseAiTutorInSession } from '../../shared/aiTutor.ts';
 import {
   MASTERY_STATUS_LABELS,
   SESSION_TYPE_LABELS,
@@ -26,7 +28,12 @@ import {
   type ErrorType,
   type QuestionType,
 } from '../../shared/questions.ts';
-import type { PracticeSessionStateDto, PracticeSubmitResultDto } from '../../shared/types.ts';
+import type {
+  AiFeedbackItemDto,
+  PracticeSessionStateDto,
+  PracticeSubmitResultDto,
+} from '../../shared/types.ts';
+import { AiFeedbackRatingBar } from '../ai/AiFeedbackRatingBar.tsx';
 
 interface PracticeSessionPlayerProps {
   organizationId: number;
@@ -75,6 +82,11 @@ export function PracticeSessionPlayer({
   const [pendingNextQuestion, setPendingNextQuestion] =
     useState<StudentSafeQuestionPayload | null>(null);
 
+  // Post-answer AI Tutor guidance (strictly disabled in verification sessions)
+  const [aiTutorBusy, setAiTutorBusy] = useState(false);
+  const [aiTutorError, setAiTutorError] = useState<string | null>(null);
+  const [aiTutorFeedback, setAiTutorFeedback] = useState<AiFeedbackItemDto | null>(null);
+
   const questionStartRef = useRef<number>(Date.now());
   const idempotencyKeyRef = useRef<string>(
     `s${initialSession.id}-q${initialQuestion.id}-${Date.now()}`
@@ -91,6 +103,8 @@ export function PracticeSessionPlayer({
     setRevealedHints([]);
     setLastResult(null);
     setPendingNextQuestion(null);
+    setAiTutorFeedback(null);
+    setAiTutorError(null);
     setError(null);
     questionStartRef.current = Date.now();
     idempotencyKeyRef.current = `s${session.id}-q${nextQ.id}-${Date.now()}`;
@@ -190,6 +204,29 @@ export function PracticeSessionPlayer({
       prepareForQuestion(pendingNextQuestion);
     } else {
       setQuestion(null);
+    }
+  };
+
+  const handleAskAiTutor = async () => {
+    if (!question || !lastResult || !canUseAiTutorInSession(session.sessionType)) return;
+    setAiTutorBusy(true);
+    setAiTutorError(null);
+    try {
+      const res = await apiClient.requestStudentAiExplanation({
+        organizationId,
+        skillId: session.skillId,
+        questionId: question.id,
+        sessionType: session.sessionType,
+        feedbackType: lastResult.evaluation.isCorrect ? 'rule_simplification' : 'explanation',
+        errorType: lastResult.evaluation.detectedErrorType,
+      });
+      setAiTutorFeedback(res.feedback);
+    } catch (err) {
+      setAiTutorError(
+        err instanceof Error ? err.message : 'تعذّر الاتصال بالمرشد الذكي حاليًا.'
+      );
+    } finally {
+      setAiTutorBusy(false);
     }
   };
 
@@ -796,6 +833,53 @@ export function PracticeSessionPlayer({
                   </span>
                   <ArrowLeft className="w-3.5 h-3.5" />
                 </button>
+              )}
+            </div>
+          )}
+
+          {/* Optional Server-Side AI Tutor Simplification (Strictly Disabled in Verification Sessions) */}
+          {canUseAiTutorInSession(session.sessionType) && (
+            <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#0F5C5C]">
+                  <Sparkles className="w-4 h-4" />
+                  <span>المرشد الذكي التربوي (تبسيط إضافي للقاعدة)</span>
+                </div>
+
+                {!aiTutorFeedback && (
+                  <button
+                    type="button"
+                    disabled={aiTutorBusy}
+                    onClick={() => void handleAskAiTutor()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F5C5C] bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {aiTutorBusy
+                        ? 'جاري تبسيط القاعدة...'
+                        : lastResult.evaluation.isCorrect
+                        ? 'اطلب أمثلة إضافية لتثبيت القاعدة'
+                        : 'اطلب تبسيط السبب من المرشد الذكي'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {aiTutorError && (
+                <p className="text-xs text-[#B45309] leading-relaxed">{aiTutorError}</p>
+              )}
+
+              {aiTutorFeedback && (
+                <div>
+                  <p className="text-xs text-slate-800 leading-7 whitespace-pre-wrap">
+                    {aiTutorFeedback.responseText}
+                  </p>
+                  <AiFeedbackRatingBar
+                    feedback={aiTutorFeedback}
+                    organizationId={organizationId}
+                    onUpdated={setAiTutorFeedback}
+                  />
+                </div>
               )}
             </div>
           )}

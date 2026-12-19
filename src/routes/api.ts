@@ -28,12 +28,16 @@ import {
   updateOrganizationMemberRole,
   updateOrganizationSettings,
 } from '../repositories/organizationsRepository.ts';
+import { processBulkMemberImport } from '../repositories/bulkImportRepository.ts';
+import { BULK_IMPORT_MAX_ROWS } from '../shared/bulkImport.ts';
 import { listActiveSubjects } from '../repositories/subjectsRepository.ts';
 import { practiceRouter } from './practiceRoutes.ts';
 import { questionsRouter } from './questionsRoutes.ts';
 import { skillsRouter } from './skillsRoutes.ts';
 import { teacherRouter } from './teacherRoutes.ts';
 import { reportsRouter } from './reportsRoutes.ts';
+import { phase8Router } from './phase8Routes.ts';
+import { aiRouter } from './aiRoutes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
@@ -51,8 +55,10 @@ apiRouter.use(generalLimiter);
 apiRouter.use('/skills', skillsRouter);
 apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/practice', practiceRouter);
+apiRouter.use('/ai', aiRouter);
 apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
+apiRouter.use(phase8Router);
 
 apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'arabic-skills-intelligence-platform' });
@@ -86,6 +92,29 @@ const addMemberSchema = z.object({
 const updateMemberSchema = z.object({
   role: z.enum(ORG_ROLES as [string, ...string[]]).optional(),
   status: z.enum(['active', 'invited', 'suspended']).optional(),
+});
+
+const bulkImportMembersSchema = z.object({
+  dryRun: z.boolean().default(true),
+  duplicateStrategy: z.enum(['skip', 'update']).default('skip'),
+  autoCreateClassrooms: z.boolean().default(true),
+  academicYear: z.string().trim().min(4).max(30).optional(),
+  rows: z
+    .array(
+      z.object({
+        rowNumber: z.number().int().min(1).max(10000),
+        fullName: z.union([z.string(), z.number(), z.null()]).optional(),
+        email: z.union([z.string(), z.number(), z.null()]).optional(),
+        role: z.union([z.string(), z.number(), z.null()]).optional(),
+        gradeLevel: z.union([z.string(), z.number(), z.null()]).optional(),
+        specialization: z.union([z.string(), z.number(), z.null()]).optional(),
+        classroomName: z.union([z.string(), z.number(), z.null()]).optional(),
+        guardianEmail: z.union([z.string(), z.number(), z.null()]).optional(),
+        guardianName: z.union([z.string(), z.number(), z.null()]).optional(),
+      })
+    )
+    .min(1, 'الملف لا يحتوي على أي صفوف للاستيراد.')
+    .max(BULK_IMPORT_MAX_ROWS, `الحد الأقصى للاستيراد في الدفعة الواحدة هو ${BULK_IMPORT_MAX_ROWS} صف.`),
 });
 
 const createClassroomSchema = z.object({
@@ -303,7 +332,48 @@ apiRouter.post(
       });
       return res.status(201).json({ member });
     } catch (error: unknown) {
+      if (error instanceof Error && error.message.startsWith('SEAT_QUOTA_EXCEEDED:')) {
+        return res.status(409).json({
+          error: error.message.replace('SEAT_QUOTA_EXCEEDED:', ''),
+        });
+      }
       const message = error instanceof Error ? error.message : 'تعذّر إضافة العضو.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/organizations/:orgId/members/bulk-import',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  requirePermission('org:manage_members'),
+  async (req: AuthRequest, res) => {
+    const parsed = bulkImportMembersSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات الاستيراد الجماعي غير صالحة.',
+      });
+    }
+
+    try {
+      const result = await processBulkMemberImport({
+        organizationId: req.tenant!.organizationId,
+        rows: parsed.data.rows,
+        dryRun: parsed.data.dryRun,
+        duplicateStrategy: parsed.data.duplicateStrategy,
+        autoCreateClassrooms: parsed.data.autoCreateClassrooms,
+        academicYear: parsed.data.academicYear,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(parsed.data.dryRun ? 200 : 201).json(result);
+    } catch (error: unknown) {
+      console.error('Bulk member import failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'تعذّر تنفيذ الاستيراد الجماعي للأعضاء.';
       return res.status(500).json({ error: message });
     }
   }

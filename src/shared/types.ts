@@ -748,3 +748,165 @@ export interface ExecutiveReportDto {
   };
 }
 
+// Phase 8: Cumulative Educational Tracks & Commercial Subscriptions DTOs
+export interface TrackSkillNodeDto {
+  skillId: number;
+  skillCode: string;
+  title: string;
+  description: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  minGrade: number;
+  maxGrade: number;
+  trackType: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar';
+  grammarTier: 'foundational' | 'intermediate' | 'advanced' | null;
+  cognitiveLevel: string;
+  publishedQuestionCount: number;
+  prerequisites: Array<{ id: number; skillCode: string; title: string }>;
+  masteryScore: number;
+  attemptsCount: number;
+  verificationStatus: 'unverified' | 'foundation_needed' | 'in_progress' | 'candidate' | 'verified';
+}
+
+export interface GrammarTierProgressDto {
+  tier: 'foundational' | 'intermediate' | 'advanced';
+  labelAr: string;
+  orderIndex: number;
+  totalSkills: number;
+  verifiedSkills: number;
+  practicedSkills: number;
+  averageMasteryScore: number;
+  completionPercent: number;
+  isRecommendedUnlocked: boolean;
+  skills: TrackSkillNodeDto[];
+}
+
+export interface TrackRoadmapItemDto {
+  trackType: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar';
+  labelAr: string;
+  shortAr: string;
+  subtitleAr: string;
+  pedagogyAr: string;
+  outcomeAr: string;
+  totalSkills: number;
+  verifiedSkills: number;
+  inProgressSkills: number;
+  averageMasteryScore: number;
+  completionPercent: number;
+  recommendedSkillId: number | null;
+  recommendedSkillTitle: string | null;
+  skills: TrackSkillNodeDto[];
+  grammarTiers: GrammarTierProgressDto[];
+}
+
+export interface TracksWorkspaceDto {
+  organizationId: number | null;
+  primaryTrack: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar';
+  canSelectPrimaryTrack: boolean;
+  hasStudentProgress: boolean;
+  tracks: TrackRoadmapItemDto[];
+}
+
+export interface SeatQuotaMetricDto {
+  used: number;
+  limit: number;
+  remaining: number;
+  percent: number;
+  status: 'healthy' | 'warning' | 'exceeded';
+}
+
+export interface OrganizationSubscriptionDetailDto {
+  subscriptionId: number;
+  organizationId: number;
+  organizationName: string;
+  schoolCode: string;
+  city: string | null;
+  orgStatus: string;
+  planCode: 'school_pilot' | 'school_standard' | 'school_enterprise';
+  status: 'trial' | 'active' | 'past_due' | 'cancelled';
+  billingCycle: 'monthly' | 'annual';
+  startsAt: string;
+  endsAt: string | null;
+  updatedAt: string;
+  studentSeats: SeatQuotaMetricDto;
+  teacherSeats: SeatQuotaMetricDto;
+  classroomsCount: number;
+  totalMembersCount: number;
+}
+
+export interface PlatformCommercialSummaryDto {
+  generatedAt: string;
+  totals: {
+    organizationsCount: number;
+    activeSubscriptionsCount: number;
+    trialSubscriptionsCount: number;
+    nearOrOverQuotaOrgsCount: number;
+    totalStudentsUsed: number;
+    totalStudentsLimit: number;
+    totalTeachersUsed: number;
+    totalTeachersLimit: number;
+    estimatedAnnualValueSar: number;
+  };
+  planDistribution: Array<{
+    planCode: 'school_pilot' | 'school_standard' | 'school_enterprise';
+    organizationsCount: number;
+    studentsUsed: number;
+  }>;
+  organizations: OrganizationSubscriptionDetailDto[];
+}
+
+// Phase 7: Server-Side Gemini AI Tutor & Educational Assistant DTOs
+export interface AiFeedbackItemDto {
+  id: number;
+  organizationId: number | null;
+  userId: number;
+  userName: string | null;
+  studentId: number | null;
+  skillId: number | null;
+  skillCode: string | null;
+  skillTitle: string | null;
+  questionId: number | null;
+  feedbackType: 'hint' | 'explanation' | 'rule_simplification' | 'teacher_summary';
+  responseText: string;
+  modelName: string;
+  qualityRating: number | null;
+  reportedIssue: string | null;
+  createdAt: string;
+}
+
+export interface AiFeedbackSummaryDto {
+  totalInteractions: number;
+  ratedCount: number;
+  averageRating: number | null;
+  reportedIssuesCount: number;
+  byType: {
+    rule_simplification: number;
+    explanation: number;
+    hint: number;
+    teacher_summary: number;
+  };
+}
+
+export interface AiFeedbackListResponseDto {
+  summary: AiFeedbackSummaryDto;
+  items: AiFeedbackItemDto[];
+  scope: 'personal' | 'organization';
+}
+
+export interface AiStudentExplainResponseDto {
+  feedback: AiFeedbackItemDto;
+}
+
+export interface AiTeacherSummaryResponseDto {
+  classroomId: number;
+  classroomName: string;
+  feedback: AiFeedbackItemDto;
+}
+
+export interface AiQuestionDraftResponseDto {
+  question: QuestionDto;
+  modelName: string;
+}
+
+
+
