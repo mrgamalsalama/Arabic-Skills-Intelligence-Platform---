@@ -20,23 +20,24 @@ import {
   updateSkillAssignment,
 } from '../repositories/teacherRepository.ts';
 import { ERROR_TYPES } from '../shared/questions.ts';
-import { hasPermission, type UserRole } from '../shared/rbac.ts';
+import { hasEffectivePermission, type Permission, type UserRole } from '../shared/rbac.ts';
 
 const teacherRouter = Router({ mergeParams: true });
 const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
-function canViewTeacherWorkspace(role: UserRole): boolean {
+function canViewTeacherWorkspace(role: UserRole, delegated?: readonly Permission[]): boolean {
   return (
-    hasPermission(role, 'teacher:view_own_classrooms') ||
-    hasPermission(role, 'academic:view_all_classrooms')
+    hasEffectivePermission(role, 'teacher:view_own_classrooms', delegated) ||
+    hasEffectivePermission(role, 'academic:view_all_classrooms', delegated)
   );
 }
 
-function canMutateAssignments(role: UserRole): boolean {
+function canMutateAssignments(role: UserRole, delegated?: readonly Permission[]): boolean {
   return (
     role === 'platform_super_admin' ||
     role === 'organization_admin' ||
-    role === 'teacher'
+    role === 'teacher' ||
+    hasEffectivePermission(role, 'teacher:manage_assignments', delegated)
   );
 }
 
@@ -97,7 +98,7 @@ teacherRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canViewTeacherWorkspace(role)) {
+    if (!canViewTeacherWorkspace(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'لوحة متابعة المعلم والفصول مخصصة للمعلمين والإشراف فقط.' });
     }
 
@@ -129,7 +130,7 @@ teacherRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canViewTeacherWorkspace(role)) {
+    if (!canViewTeacherWorkspace(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'غير مصرح لك بعرض ملف الطالب التشخيصي.' });
     }
 
@@ -163,7 +164,7 @@ teacherRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canViewTeacherWorkspace(role)) {
+    if (!canViewTeacherWorkspace(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'لا تملك صلاحية استعراض إدارة الواجبات.' });
     }
 
@@ -197,7 +198,7 @@ teacherRouter.post(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canMutateAssignments(role)) {
+    if (!canMutateAssignments(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'إنشاء الواجبات المهارية مخصص للمعلمين وإدارة المدرسة.' });
     }
 
@@ -239,7 +240,7 @@ teacherRouter.patch(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canMutateAssignments(role)) {
+    if (!canMutateAssignments(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'تعديل الواجبات مخصص للمعلمين وإدارة المدرسة.' });
     }
 
@@ -282,7 +283,7 @@ teacherRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canViewTeacherWorkspace(role)) {
+    if (!canViewTeacherWorkspace(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'غير مصرح لك بعرض تسليمات الواجب.' });
     }
 
@@ -314,7 +315,7 @@ teacherRouter.patch(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canMutateAssignments(role)) {
+    if (!canMutateAssignments(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'اعتماد مراجعة التسليم مخصص للمعلمين وإدارة المدرسة.' });
     }
 
@@ -348,7 +349,7 @@ teacherRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (!canViewTeacherWorkspace(role)) {
+    if (!canViewTeacherWorkspace(role, req.tenant!.delegatedPermissions)) {
       return res.status(403).json({ error: 'غير مصرح لك بعرض الخطط العلاجية للفصول.' });
     }
 

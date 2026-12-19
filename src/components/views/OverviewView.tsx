@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   BookOpen,
   Building2,
+  CalendarClock,
   GraduationCap,
+  HeartHandshake,
   Layers,
   ShieldCheck,
   Sparkles,
+  Target,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { apiClient } from '../../lib/apiClient.ts';
-import { ROLE_METADATA, hasPermission } from '../../shared/rbac.ts';
-import type { OrganizationOverviewDto } from '../../shared/types.ts';
+import { apiClient, type MasterySuiteOverviewDto } from '../../lib/apiClient.ts';
+import { ROLE_METADATA } from '../../shared/rbac.ts';
+import type { OrganizationOverviewDto, PracticeDashboardDto } from '../../shared/types.ts';
 
 export type NavSection =
   | 'overview'
@@ -36,9 +40,19 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps) {
-  const { profile, activeOrgId, activeRole, allOrganizations, subjects, refreshSession } =
-    useAuth();
+  const {
+    profile,
+    activeOrgId,
+    activeOrgName,
+    activeRole,
+    hasEffectiveActivePermission,
+    allOrganizations,
+    subjects,
+    refreshSession,
+  } = useAuth();
   const [overview, setOverview] = useState<OrganizationOverviewDto | null>(null);
+  const [studentDashboard, setStudentDashboard] = useState<PracticeDashboardDto | null>(null);
+  const [masterySuite, setMasterySuite] = useState<MasterySuiteOverviewDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,33 +62,74 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
   const [creatingPilot, setCreatingPilot] = useState(false);
   const [pilotError, setPilotError] = useState<string | null>(null);
 
+  const isSuperAdmin = activeRole === 'platform_super_admin';
+  const isStudentView = activeRole === 'student';
+  const isParentView = activeRole === 'parent';
+  const showSchoolAdminKpis = !isStudentView && !isParentView;
+  const canAccessSkillsMap = !isStudentView && !isParentView;
+  const canAccessAiTutor =
+    activeRole === 'student' ||
+    activeRole === 'teacher' ||
+    activeRole === 'academic_supervisor' ||
+    activeRole === 'platform_super_admin';
+
   useEffect(() => {
     if (activeOrgId === null) {
       setOverview(null);
+      setStudentDashboard(null);
+      setMasterySuite(null);
       return;
     }
 
     let cancelled = false;
     setLoading(true);
     setError(null);
-    apiClient
-      .getOrganizationOverview(activeOrgId)
-      .then((data) => {
-        if (!cancelled) setOverview(data);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات المؤسسة.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+
+    if (isStudentView) {
+      Promise.all([
+        apiClient.getPracticeDashboard(activeOrgId),
+        apiClient.getMasterySuiteOverview(activeOrgId).catch(() => null),
+      ])
+        .then(([dash, suite]) => {
+          if (!cancelled) {
+            setStudentDashboard(dash.dashboard);
+            setMasterySuite(suite);
+            setOverview(null);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : 'تعذّر تحميل ملخص تقدمك الشخصي.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    } else if (isParentView) {
+      setOverview(null);
+      setStudentDashboard(null);
+      setMasterySuite(null);
+      setLoading(false);
+    } else {
+      apiClient
+        .getOrganizationOverview(activeOrgId)
+        .then((data) => {
+          if (!cancelled) setOverview(data);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : 'تعذّر تحميل بيانات المؤسسة.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [activeOrgId]);
+  }, [activeOrgId, isStudentView, isParentView]);
 
   const handleCreateFirstSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,7 +154,6 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
   };
 
   const roleInfo = ROLE_METADATA[activeRole];
-  const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
 
   return (
     <div className="space-y-8" data-tour-id="main-dashboard">
@@ -108,7 +162,11 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
             {roleInfo.labelAr}
-            {overview ? ` · ${overview.organization.name} (${overview.organization.schoolCode})` : ''}
+            {overview
+              ? ` · ${overview.organization.name} (${overview.organization.schoolCode})`
+              : activeOrgName
+              ? ` · ${activeOrgName}`
+              : ''}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
             {roleInfo.workspaceTitleAr}
@@ -124,13 +182,31 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           >
             دليل الاستخدام التفاعلي
           </button>
-          {hasPermission(activeRole, 'org:manage_members') && activeOrgId !== null && (
+          {hasEffectiveActivePermission('org:manage_members') && activeOrgId !== null && (
             <button
               type="button"
               onClick={() => onNavigate('members')}
               className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               إدارة المعلمين والطلاب
+            </button>
+          )}
+          {isStudentView && activeOrgId !== null && (
+            <button
+              type="button"
+              onClick={() => onNavigate('practice')}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              بدء التدريب التكيفي
+            </button>
+          )}
+          {isParentView && activeOrgId !== null && (
+            <button
+              type="button"
+              onClick={() => onNavigate('parent')}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              فتح بوابة ولي الأمر
             </button>
           )}
         </div>
@@ -229,8 +305,116 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
         </div>
       )}
 
-      {/* Live Tenant KPI Strip */}
-      {activeOrgId !== null && (
+      {/* Student Personal Learning KPI Strip (zero school admin stats) */}
+      {activeOrgId !== null && isStudentView && (
+        <section data-tour-id="kpi-strip">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              ملخص تقدّمك الشخصي وإتقانك اللغوي
+            </h2>
+          </div>
+
+          {loading ? (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 bg-white border border-slate-200 rounded-xl p-5 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>المهارات المتقنة</span>
+                  <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-[#15803D] tabular-nums">
+                  {studentDashboard?.summary.verifiedCount ?? 0}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  قيد التدريب: {studentDashboard?.summary.inProgressCount ?? 0} · جاهز للتحقق:{' '}
+                  {studentDashboard?.summary.candidateCount ?? 0}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>الدقة العامة</span>
+                  <Target className="w-4 h-4 text-[#0369A1]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                  {studentDashboard?.summary.overallAccuracy ?? 0}%
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  إجمالي المحاولات: {studentDashboard?.summary.totalAttempts ?? 0}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>المراجعات المتباعدة</span>
+                  <CalendarClock className="w-4 h-4 text-[#B45309]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
+                  {masterySuite?.spacedRepetition.dueNowCount ?? 0}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  مستحقة الآن · مجدولة: {masterySuite?.spacedRepetition.scheduledCount ?? 0}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between text-slate-500 text-xs mb-3">
+                  <span>الشهادات ومختبر الإعراب</span>
+                  <Award className="w-4 h-4 text-[#0F5C5C]" />
+                </div>
+                <div className="font-display text-2xl font-bold text-[#0F5C5C] tabular-nums">
+                  {masterySuite?.certificates.length ?? 0}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                  شهادة موثّقة · مختبر الإعراب: {masterySuite?.sentenceLab.roleSolvedCount ?? 0}/
+                  {masterySuite?.sentenceLab.totalExercises ?? 8}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Parent Portal Dedicated Entry Strip (zero school admin stats) */}
+      {activeOrgId !== null && isParentView && (
+        <section
+          data-tour-id="kpi-strip"
+          className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-5"
+        >
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="flex items-center gap-2 text-[#0F5C5C]">
+              <HeartHandshake className="w-4 h-4" />
+              <span className="text-xs font-semibold">مساحة متابعة الأسرة الآمنة</span>
+            </div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              تابع تقدّم أبنائك وشهادات إتقانهم وخريطة الفجوات اللغوية في مكان واحد
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              تتيح لك بوابة ولي الأمر الاطلاع الفوري على المهارات المتقنة بتحقق مستقل، ونتيجة الاختبار
+              التشخيصي الأولي، والشهادات الموثّقة برمز التحقق، وتوصيات الدعم المنزلي والواجبات.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('parent')}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start md:self-center"
+          >
+            <span>الدخول إلى بوابة ولي الأمر</span>
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        </section>
+      )}
+
+      {/* Live Tenant KPI Strip (Administrative / Academic Staff Only) */}
+      {activeOrgId !== null && showSchoolAdminKpis && (
         <section data-tour-id="kpi-strip">
           <div className="flex items-center justify-between mb-3">
             <h2 className="font-display text-base font-semibold text-slate-900">
@@ -325,8 +509,8 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           </p>
 
           <div className="divide-y divide-slate-100">
-            {(hasPermission(activeRole, 'teacher:view_own_classrooms') ||
-              hasPermission(activeRole, 'academic:view_all_classrooms')) &&
+            {(hasEffectiveActivePermission('teacher:view_own_classrooms') ||
+              hasEffectiveActivePermission('academic:view_all_classrooms')) &&
               activeOrgId !== null && (
                 <div className="py-3.5 flex items-center justify-between gap-4">
                   <div>
@@ -348,14 +532,14 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
                 </div>
               )}
 
-            {hasPermission(activeRole, 'org:view_reports') && activeOrgId !== null && (
+            {hasEffectiveActivePermission('org:view_reports') && activeOrgId !== null && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
                     التقارير المؤسسية وتحليلات الإشراف الأكاديمي
                   </div>
                   <div className="text-xs text-slate-500">
-                    تحليل المجالات اللغوية الثمانية، مقارنة الفصول، قياس أثر الخطط العلاجية، وتصدير
+                    تحليل المجالات اللغوية الثمانية، تقرير التشخيص الأولي، مقارنة الفصول، وتصدير
                     التقارير بصيغة CSV.
                   </div>
                 </div>
@@ -372,7 +556,8 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
 
             {(activeRole === 'platform_super_admin' ||
               activeRole === 'academic_supervisor' ||
-              activeRole === 'teacher') && (
+              activeRole === 'teacher' ||
+              hasEffectiveActivePermission('academic:review_content')) && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
@@ -393,7 +578,7 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
-            {hasPermission(activeRole, 'platform:manage_organizations') && (
+            {hasEffectiveActivePermission('platform:manage_organizations') && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
@@ -414,8 +599,8 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
-            {(hasPermission(activeRole, 'platform:manage_subscriptions') ||
-              hasPermission(activeRole, 'org:manage_settings')) && (
+            {(hasEffectiveActivePermission('platform:manage_subscriptions') ||
+              hasEffectiveActivePermission('org:manage_settings')) && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
@@ -437,30 +622,34 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
               </div>
             )}
 
-            {hasPermission(activeRole, 'org:manage_members') && activeOrgId !== null && (
-              <div className="py-3.5 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">
-                    إدارة المستخدمين والأدوار (RBAC)
+            {(hasEffectiveActivePermission('org:manage_members') ||
+              activeRole === 'academic_supervisor') &&
+              activeOrgId !== null && (
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900">
+                      إدارة الأعضاء ومنح الصلاحيات (RBAC)
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {hasEffectiveActivePermission('org:manage_members')
+                        ? 'دعوة المعلمين، الطلاب، المشرفين الأكاديميين، وأولياء الأمور ومنح الصلاحيات الإضافية.'
+                        : 'استعراض أعضاء المدرسة ومنح صلاحيات تربوية إضافية للمعلمين.'}
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500">
-                    دعوة المعلمين، الطلاب، المشرفين الأكاديميين، وأولياء الأمور وتعيين صلاحياتهم.
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('members')}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>فتح الأعضاء والصلاحيات</span>
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('members')}
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#0F5C5C] hover:text-[#0B4747] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>إدارة الأعضاء</span>
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+              )}
 
-            {(hasPermission(activeRole, 'org:manage_classrooms') ||
-              hasPermission(activeRole, 'teacher:view_own_classrooms') ||
-              hasPermission(activeRole, 'academic:view_all_classrooms')) &&
+            {(hasEffectiveActivePermission('org:manage_classrooms') ||
+              hasEffectiveActivePermission('teacher:view_own_classrooms') ||
+              hasEffectiveActivePermission('academic:view_all_classrooms')) &&
               activeOrgId !== null && (
                 <div className="py-3.5 flex items-center justify-between gap-4">
                   <div>
@@ -482,7 +671,7 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
                 </div>
               )}
 
-            {hasPermission(activeRole, 'org:view_audit_logs') && activeOrgId !== null && (
+            {hasEffectiveActivePermission('org:view_audit_logs') && activeOrgId !== null && (
               <div className="py-3.5 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
@@ -617,7 +806,7 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
 
           <div className="mt-5 pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-2">
             <span>المرشد الذكي التربوي (معالجة آمنة عبر الخادم)</span>
-            {activeRole !== 'parent' ? (
+            {canAccessAiTutor ? (
               <button
                 type="button"
                 onClick={() => onNavigate('ai_tutor')}
@@ -627,61 +816,63 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
                 <ArrowLeft className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <span className="text-[#15803D] font-medium">مفعّل لمساحة تدريب الطالب</span>
+              <span className="text-[#15803D] font-medium">مفعّل لمساحة الطالب والمعلم</span>
             )}
           </div>
         </div>
       </section>
 
-      {/* 8 Core Arabic Domains from PostgreSQL */}
-      <section
-        className="bg-white border border-slate-200 rounded-xl p-6"
-        data-tour-id="skills-map-section"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#0F5C5C]" />
-            <h2 className="font-display text-base font-semibold text-slate-900">
-              المجالات الأساسية الثمانية لخريطة المهارات العربية
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('skills', 'all')}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C5C] hover:text-[#0B4747] cursor-pointer"
-          >
-            <span>فتح خريطة المهارات الكاملة ({subjects.length} مجالات)</span>
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {subjects.map((subject) => (
+      {/* 8 Core Arabic Domains from PostgreSQL (Staff / Curriculum Roles Only) */}
+      {canAccessSkillsMap && (
+        <section
+          className="bg-white border border-slate-200 rounded-xl p-6"
+          data-tour-id="skills-map-section"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#0F5C5C]" />
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                المجالات الأساسية الثمانية لخريطة المهارات العربية
+              </h2>
+            </div>
             <button
-              key={subject.code}
               type="button"
-              onClick={() => onNavigate('skills', subject.code)}
-              className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/90 hover:border-teal-300 flex flex-col justify-between text-right transition-colors cursor-pointer"
+              onClick={() => onNavigate('skills', 'all')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C5C] hover:text-[#0B4747] cursor-pointer"
             >
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <span className="font-display font-semibold text-sm text-slate-900">
-                    {subject.nameAr}
-                  </span>
-                  <span className="font-mono text-xs font-semibold text-[#0F5C5C] tabular-nums">
-                    {subject.code}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">{subject.description}</p>
-              </div>
-              <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
-                <span>استعراض مهارات المجال</span>
-                <ArrowLeft className="w-3 h-3" />
-              </div>
+              <span>فتح خريطة المهارات الكاملة ({subjects.length} مجالات)</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
             </button>
-          ))}
-        </div>
-      </section>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {subjects.map((subject) => (
+              <button
+                key={subject.code}
+                type="button"
+                onClick={() => onNavigate('skills', subject.code)}
+                className="p-4 rounded-lg bg-[#F7F9FA] hover:bg-teal-50/40 border border-slate-200/90 hover:border-teal-300 flex flex-col justify-between text-right transition-colors cursor-pointer"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="font-display font-semibold text-sm text-slate-900">
+                      {subject.nameAr}
+                    </span>
+                    <span className="font-mono text-xs font-semibold text-[#0F5C5C] tabular-nums">
+                      {subject.code}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{subject.description}</p>
+                </div>
+                <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
+                  <span>استعراض مهارات المجال</span>
+                  <ArrowLeft className="w-3 h-3" />
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Three Integrated Educational Tracks */}
       <section

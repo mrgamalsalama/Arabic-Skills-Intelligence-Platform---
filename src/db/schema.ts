@@ -64,6 +64,10 @@ export const organizationMembers = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     role: text('role').notNull(), // organization_admin | academic_supervisor | teacher | student | parent
     status: text('status').notNull().default('active'), // active | invited | suspended
+    delegatedPermissionsJson: jsonb('delegated_permissions_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     invitedByUserId: integer('invited_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -191,7 +195,38 @@ export const subjects = pgTable(
   (table) => [index('idx_subjects_sort').on(table.sortOrder)]
 );
 
-// 9. skills (Central Arabic Skills Map)
+// 8b. skill_units (Structured learning units grouping sequential micro-skills + capstone mastery exam)
+export const skillUnits = pgTable(
+  'skill_units',
+  {
+    id: serial('id').primaryKey(),
+    subjectId: integer('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'restrict' }),
+    unitCode: text('unit_code').notNull().unique(), // e.g., GR-UNIT-FAIL
+    title: text('title').notNull(), // e.g., وحدة الفاعل
+    subtitle: text('subtitle').notNull(), // e.g., ثماني مهارات من التعرف الأولي إلى اختبار الإتقان
+    description: text('description').notNull(),
+    trackType: text('track_type').notNull().default('graded_grammar'), // micro_skills | linguistic_foundations | graded_grammar
+    grammarTier: text('grammar_tier'), // foundational | intermediate | advanced
+    minGrade: integer('min_grade').notNull().default(4),
+    maxGrade: integer('max_grade').notNull().default(9),
+    sortOrder: integer('sort_order').notNull().default(0),
+    publishStatus: text('publish_status').notNull().default('published'), // draft | published | archived
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_skill_units_subject').on(table.subjectId),
+    index('idx_skill_units_track').on(table.trackType),
+    index('idx_skill_units_publish').on(table.publishStatus),
+  ]
+);
+
+// 9. skills (Central Arabic Skills Map — standalone skills or ordered micro-skills inside a skill_unit)
 export const skills = pgTable(
   'skills',
   {
@@ -199,7 +234,11 @@ export const skills = pgTable(
     subjectId: integer('subject_id')
       .notNull()
       .references(() => subjects.id, { onDelete: 'restrict' }),
-    skillCode: text('skill_code').notNull().unique(), // e.g., RD-01-02
+    unitId: integer('unit_id').references(() => skillUnits.id, { onDelete: 'set null' }),
+    unitOrder: integer('unit_order'), // 1..N sequential order inside unit
+    microSkillTag: text('micro_skill_tag'), // e.g., ف-1 .. ف-8
+    isUnitMasteryExam: boolean('is_unit_mastery_exam').notNull().default(false),
+    skillCode: text('skill_code').notNull().unique(), // e.g., RD-01-02 or GR-FA-01
     title: text('title').notNull(),
     description: text('description').notNull(),
     learningObjectivesJson: jsonb('learning_objectives_json').$type<string[]>().default([]),
@@ -222,6 +261,7 @@ export const skills = pgTable(
   },
   (table) => [
     index('idx_skills_subject').on(table.subjectId),
+    index('idx_skills_unit').on(table.unitId, table.unitOrder),
     index('idx_skills_publish').on(table.publishStatus),
     index('idx_skills_track').on(table.trackType),
   ]
@@ -620,6 +660,132 @@ export const platformAdminSecurity = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex('uq_platform_admin_security_email').on(table.ownerEmail)]
+);
+
+// 24. diagnostic_assessments (5-Minute Adaptive Diagnostic Placement & Personal Gap Map)
+export const diagnosticAssessments = pgTable(
+  'diagnostic_assessments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('in_progress'), // in_progress | completed
+    durationLimitSec: integer('duration_limit_sec').notNull().default(300),
+    elapsedSec: integer('elapsed_sec').notNull().default(0),
+    totalQuestions: integer('total_questions').notNull().default(0),
+    correctCount: integer('correct_count').notNull().default(0),
+    overallScore: integer('overall_score').notNull().default(0),
+    questionIdsJson: jsonb('question_ids_json').$type<number[]>().notNull().default([]),
+    gapMapJson: jsonb('gap_map_json').$type<Record<string, unknown>>(),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_diagnostic_org_student').on(table.organizationId, table.studentId),
+    index('idx_diagnostic_org_status').on(table.organizationId, table.status),
+  ]
+);
+
+// 25. mastery_certificates (Verifiable Unit Mastery Certificates with unique ASIP-XXXX-XXXX code)
+export const masteryCertificates = pgTable(
+  'mastery_certificates',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    unitId: integer('unit_id')
+      .notNull()
+      .references(() => skillUnits.id, { onDelete: 'cascade' }),
+    certificateCode: text('certificate_code').notNull().unique(),
+    recipientName: text('recipient_name').notNull(),
+    organizationName: text('organization_name').notNull(),
+    unitTitle: text('unit_title').notNull(),
+    masteryScore: integer('mastery_score').notNull().default(100),
+    verifiedSkillsCount: integer('verified_skills_count').notNull().default(0),
+    totalSkillsCount: integer('total_skills_count').notNull().default(0),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_mastery_cert_student_unit').on(
+      table.organizationId,
+      table.studentId,
+      table.unitId
+    ),
+    index('idx_mastery_cert_code').on(table.certificateCode),
+  ]
+);
+
+// 26. spaced_repetition_reviews (Smart 3 -> 10 -> 30 -> 60-day retention schedules)
+export const spacedRepetitionReviews = pgTable(
+  'spaced_repetition_reviews',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    unitId: integer('unit_id').references(() => skillUnits.id, { onDelete: 'set null' }),
+    intervalStage: integer('interval_stage').notNull().default(1), // 1=3d, 2=10d, 3=30d, 4=60d
+    intervalDays: integer('interval_days').notNull().default(3),
+    dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+    lastReviewedAt: timestamp('last_reviewed_at', { withTimezone: true }),
+    retentionScore: integer('retention_score').notNull().default(100),
+    consecutivePasses: integer('consecutive_passes').notNull().default(0),
+    status: text('status').notNull().default('scheduled'), // scheduled | due | completed
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_spaced_rep_student_skill').on(
+      table.organizationId,
+      table.studentId,
+      table.skillId
+    ),
+    index('idx_spaced_rep_org_student_due').on(
+      table.organizationId,
+      table.studentId,
+      table.dueAt
+    ),
+  ]
+);
+
+// 27. sentence_lab_attempts (Interactive Arabic Visual Sentence Parsing & Inflection Sandbox)
+export const sentenceLabAttempts = pgTable(
+  'sentence_lab_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    exerciseCode: text('exercise_code').notNull(),
+    mode: text('mode').notNull(), // role_tagging | inflection_marking
+    isCorrect: boolean('is_correct').notNull().default(false),
+    scoreAwarded: integer('score_awarded').notNull().default(0),
+    submittedJson: jsonb('submitted_json').$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_sentence_lab_org_student').on(table.organizationId, table.studentId),
+    index('idx_sentence_lab_exercise').on(table.exerciseCode, table.mode),
+  ]
 );
 
 // Relations

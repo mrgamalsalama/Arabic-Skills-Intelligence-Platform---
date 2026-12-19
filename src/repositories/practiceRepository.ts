@@ -33,6 +33,12 @@ import {
   type StudentSafeQuestionPayload,
 } from '../shared/mastery.ts';
 import type { QuestionType } from '../shared/questions.ts';
+import { getUnitSkillPoolForExam } from './skillUnitsRepository.ts';
+import { ensureDefaultSkillUnitsSeeded } from './skillUnitsSeed.ts';
+import {
+  issueUnitMasteryCertificateIfEligible,
+  scheduleSpacedRepetitionForMastery,
+} from './competitiveRepository.ts';
 import {
   computeAssignmentSubmissionUpdate,
   type AssignmentStatus,
@@ -146,18 +152,32 @@ export async function ensureStudentProfileForOrg(params: {
 
 async function selectAdaptiveQuestionForSession(params: {
   skillId: number;
+  skillIdsPool?: number[];
+  coveredSkillIds?: number[];
   targetDifficulty: number;
   excludeQuestionIds: number[];
   hintsAllowed: boolean;
 }): Promise<StudentSafeQuestionPayload | null> {
-  const { skillId, targetDifficulty, excludeQuestionIds, hintsAllowed } = params;
+  const {
+    skillId,
+    skillIdsPool,
+    coveredSkillIds = [],
+    targetDifficulty,
+    excludeQuestionIds,
+    hintsAllowed,
+  } = params;
+
+  const isMultiSkillExam = Array.isArray(skillIdsPool) && skillIdsPool.length > 1;
+  const skillFilter = isMultiSkillExam
+    ? inArray(questions.skillId, skillIdsPool)
+    : eq(questions.skillId, skillId);
 
   const pool = await db
     .select()
     .from(questions)
     .where(
       and(
-        eq(questions.skillId, skillId),
+        skillFilter,
         eq(questions.reviewStatus, 'approved'),
         eq(questions.publishStatus, 'published')
       )
@@ -170,8 +190,15 @@ async function selectAdaptiveQuestionForSession(params: {
   const unseen = pool.filter((q) => !excludeSet.has(q.id));
   if (unseen.length === 0) return null;
 
-  // Pick the unseen question closest to targetDifficulty (preferring variety in questionType if tied)
+  const coveredSet = new Set(coveredSkillIds);
+
+  // Pick the unseen question closest to targetDifficulty; for mixed unit exams, prioritize uncovered micro-skills first
   unseen.sort((a, b) => {
+    if (isMultiSkillExam) {
+      const aCovered = coveredSet.has(a.skillId) ? 1 : 0;
+      const bCovered = coveredSet.has(b.skillId) ? 1 : 0;
+      if (aCovered !== bCovered) return aCovered - bCovered;
+    }
     const diffA = Math.abs(a.difficultyLevel - targetDifficulty);
     const diffB = Math.abs(b.difficultyLevel - targetDifficulty);
     if (diffA !== diffB) return diffA - diffB;
@@ -210,6 +237,7 @@ export async function getStudentPracticeDashboard(params: {
   studentId: number;
 }): Promise<PracticeDashboardDto> {
   const { organizationId, studentId } = params;
+  await ensureDefaultSkillUnitsSeeded();
 
   try {
     const [publishedSkills, questionCounts, prereqLinks, masteryRows, remRows, sessionRows] =
@@ -635,12 +663,21 @@ export async function startLearningSession(params: {
     throw new Error('المهارة المطلوبة غير موجودة أو غير منشورة للتدريب بعد.');
   }
 
+  const isUnitMasteryExam = Boolean(skillRow.skill.isUnitMasteryExam && skillRow.skill.unitId);
+  const effectiveSessionType: SessionType = isUnitMasteryExam ? 'verification' : sessionType;
+  const skillIdsPool =
+    isUnitMasteryExam && skillRow.skill.unitId
+      ? await getUnitSkillPoolForExam(skillRow.skill.unitId)
+      : [skillId];
+
   const availablePool = await db
     .select({ id: questions.id })
     .from(questions)
     .where(
       and(
-        eq(questions.skillId, skillId),
+        skillIdsPool.length > 1
+          ? inArray(questions.skillId, skillIdsPool)
+          : eq(questions.skillId, skillId),
         eq(questions.reviewStatus, 'approved'),
         eq(questions.publishStatus, 'published')
       )
@@ -663,25 +700,28 @@ export async function startLearningSession(params: {
     .limit(1);
 
   const startingDifficulty =
-    sessionType === 'remediation'
+    effectiveSessionType === 'remediation'
       ? 1
-      : sessionType === 'verification'
+      : effectiveSessionType === 'verification'
       ? 3
-      : sessionType === 'enrichment'
+      : effectiveSessionType === 'enrichment'
       ? 4
       : existingMastery && Number(existingMastery.masteryScore) >= 75
       ? 3
       : 2;
 
-  const targetQuestionCount =
-    sessionType === 'verification'
-      ? Math.min(4, availablePool.length)
-      : Math.min(5, availablePool.length);
+  const targetQuestionCount = isUnitMasteryExam
+    ? Math.min(8, availablePool.length)
+    : effectiveSessionType === 'verification'
+    ? Math.min(4, availablePool.length)
+    : Math.min(5, availablePool.length);
 
-  const hintsAllowed = sessionType !== 'verification';
+  const hintsAllowed = effectiveSessionType !== 'verification';
 
   const firstQuestion = await selectAdaptiveQuestionForSession({
     skillId,
+    skillIdsPool: isUnitMasteryExam ? skillIdsPool : undefined,
+    coveredSkillIds: [],
     targetDifficulty: startingDifficulty,
     excludeQuestionIds: [],
     hintsAllowed,
@@ -697,7 +737,7 @@ export async function startLearningSession(params: {
       organizationId,
       studentId,
       skillId,
-      sessionType,
+      sessionType: effectiveSessionType,
       status: 'active',
       currentDifficulty: firstQuestion.difficultyLevel,
       summaryJson: {
@@ -705,6 +745,7 @@ export async function startLearningSession(params: {
         correctCount: 0,
         averageScore: 0,
         targetQuestionCount,
+        isUnitMasteryExam,
       },
     })
     .returning();
@@ -718,8 +759,9 @@ export async function startLearningSession(params: {
     resourceId: String(inserted.id),
     metadataJson: {
       skillCode: skillRow.skill.skillCode,
-      sessionType,
+      sessionType: effectiveSessionType,
       targetQuestionCount,
+      isUnitMasteryExam,
     },
     ipAddress: ipAddress ?? null,
   });
@@ -733,7 +775,7 @@ export async function startLearningSession(params: {
       skillCode: skillRow.skill.skillCode,
       skillTitle: skillRow.skill.title,
       subjectNameAr: skillRow.subjectNameAr,
-      sessionType,
+      sessionType: effectiveSessionType,
       status: 'active',
       currentDifficulty: inserted.currentDifficulty,
       answeredCount: 0,
@@ -872,13 +914,19 @@ export async function submitSessionAnswer(params: {
   const effectiveHintsCount = hintsAllowed ? Math.max(0, hintsUsedCount) : 0;
 
   // 2. Load question + options from DB (single source of truth for grading)
+  const isUnitMasteryExam = Boolean(skill.isUnitMasteryExam && skill.unitId);
+  const unitSkillPool =
+    isUnitMasteryExam && skill.unitId ? await getUnitSkillPoolForExam(skill.unitId) : [session.skillId];
+
   const [q] = await db
     .select()
     .from(questions)
     .where(
       and(
         eq(questions.id, questionId),
-        eq(questions.skillId, session.skillId),
+        unitSkillPool.length > 1
+          ? inArray(questions.skillId, unitSkillPool)
+          : eq(questions.skillId, session.skillId),
         eq(questions.reviewStatus, 'approved'),
         eq(questions.publishStatus, 'published')
       )
@@ -938,6 +986,7 @@ export async function submitSessionAnswer(params: {
     db
       .select({
         resp: studentResponses,
+        questionSkillId: questions.skillId,
         difficultyLevel: questions.difficultyLevel,
         questionType: questions.questionType,
         expectedTimeSec: questions.expectedTimeSec,
@@ -1038,8 +1087,11 @@ export async function submitSessionAnswer(params: {
   // 7. Determine next unseen question or session completion
   let nextQuestion: StudentSafeQuestionPayload | null = null;
   if (answeredCount < targetQuestionCount) {
+    const coveredSkillIds = sessionRespRows.map((r) => r.questionSkillId);
     nextQuestion = await selectAdaptiveQuestionForSession({
       skillId: skill.id,
+      skillIdsPool: isUnitMasteryExam ? unitSkillPool : undefined,
+      coveredSkillIds,
       targetDifficulty: adaptiveStep.nextDifficulty,
       excludeQuestionIds: answeredQuestionIds,
       hintsAllowed,
@@ -1300,6 +1352,27 @@ export async function submitSessionAnswer(params: {
             ...(syncResult.shouldStampSubmittedAt ? { submittedAt: now } : {}),
           },
         });
+    }
+  }
+
+  if (masteryMetrics.verificationStatus === 'verified') {
+    try {
+      await scheduleSpacedRepetitionForMastery({
+        organizationId,
+        studentId,
+        skillId: skill.id,
+        unitId: skill.unitId ?? null,
+      });
+      if (skill.unitId) {
+        await issueUnitMasteryCertificateIfEligible({
+          organizationId,
+          studentId,
+          unitId: skill.unitId,
+          masteryScoreOverride: Math.round(masteryMetrics.masteryScore),
+        });
+      }
+    } catch (hookError) {
+      console.error('Competitive suite post-mastery hook error:', hookError);
     }
   }
 

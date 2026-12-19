@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
-import { hasPermission } from '../../shared/rbac.ts';
 import {
   GRADE_BANDS,
   GRADE_BAND_LABELS,
@@ -38,10 +37,10 @@ interface QuestionBankViewProps {
 type QueueTab = 'all' | 'pending_review' | 'approved_published' | 'needs_revision' | 'ai_generated';
 
 export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
-  const { activeOrgId, activeRole, subjects } = useAuth();
+  const { activeOrgId, subjects, hasEffectiveActivePermission } = useAuth();
 
-  const canManage = hasPermission(activeRole, 'platform:manage_central_content');
-  const canReview = canManage || hasPermission(activeRole, 'academic:review_content');
+  const canManage = hasEffectiveActivePermission('platform:manage_central_content');
+  const canReview = canManage || hasEffectiveActivePermission('academic:review_content');
 
   // Queue & filters
   const [queueTab, setQueueTab] = useState<QueueTab>('all');

@@ -14,6 +14,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
 import { COGNITIVE_LEVEL_LABELS, type CognitiveLevel, type TrackType } from '../../shared/skills.ts';
 import type { TrackRoadmapItemDto, TrackSkillNodeDto, TracksWorkspaceDto } from '../../shared/types.ts';
+import { SkillUnitsSection } from '../units/SkillUnitsSection.tsx';
 
 interface TracksHubViewProps {
   initialTrack?: TrackType;
@@ -348,6 +349,15 @@ export function TracksHubView({
                   )}
                 </div>
               </div>
+
+              {/* Structured Skill Units & Micro-Skills belonging to this Track */}
+              <SkillUnitsSection
+                trackTypeFilter={activeTrackData.trackType}
+                onLaunchMicroSkill={
+                  onStartSkillPractice ? (skillId) => onStartSkillPractice(skillId) : undefined
+                }
+                onOpenSkillsMap={onOpenSkillsMap}
+              />
 
               {/* Track-Specific View: 3-Tier Graded Grammar Ladder OR Cumulative Skill List */}
               {activeTrackData.trackType === 'graded_grammar' ? (

@@ -54,14 +54,19 @@ async function resolveQuestionBankAccess(req: AuthRequest): Promise<{
   }
 
   const memberships = await listUserMemberships(user.id);
-  const activeRoles = new Set(
-    memberships.filter((m) => m.status === 'active').map((m) => m.role)
-  );
+  const activeMemberships = memberships.filter((m) => m.status === 'active');
 
-  if (activeRoles.has('academic_supervisor')) {
-    return { level: 'review', actorRole: 'academic_supervisor' };
+  if (
+    activeMemberships.some(
+      (m) =>
+        m.role === 'academic_supervisor' ||
+        (m.delegatedPermissions ?? []).includes('academic:review_content')
+    )
+  ) {
+    const isSupervisor = activeMemberships.some((m) => m.role === 'academic_supervisor');
+    return { level: 'review', actorRole: isSupervisor ? 'academic_supervisor' : 'teacher' };
   }
-  if (activeRoles.has('teacher')) {
+  if (activeMemberships.some((m) => m.role === 'teacher')) {
     return { level: 'read_published', actorRole: 'teacher' };
   }
 

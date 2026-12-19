@@ -36,3 +36,25 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .certificate-print-target,
+  .certificate-print-target * {
+    visibility: visible;
+  }
+  .certificate-print-target {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: 100%;
+    max-width: 100%;
+    box-shadow: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+

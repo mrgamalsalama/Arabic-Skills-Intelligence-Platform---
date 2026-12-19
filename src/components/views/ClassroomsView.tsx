@@ -2,11 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { GraduationCap, Plus, UserCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
-import { hasPermission } from '../../shared/rbac.ts';
 import type { ClassroomDto, OrgMemberDto } from '../../shared/types.ts';
 
 export function ClassroomsView() {
-  const { activeOrgId, activeOrgName, activeRole } = useAuth();
+  const { activeOrgId, activeOrgName, activeRole, hasEffectiveActivePermission } = useAuth();
   const [classrooms, setClassrooms] = useState<ClassroomDto[]>([]);
   const [members, setMembers] = useState<OrgMemberDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,7 +24,7 @@ export function ClassroomsView() {
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [enrolling, setEnrolling] = useState(false);
 
-  const canManageClassrooms = hasPermission(activeRole, 'org:manage_classrooms');
+  const canManageClassrooms = hasEffectiveActivePermission('org:manage_classrooms');
 
   const loadData = useCallback(async () => {
     if (!activeOrgId) return;

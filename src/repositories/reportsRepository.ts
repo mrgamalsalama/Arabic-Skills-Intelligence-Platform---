@@ -4,7 +4,9 @@ import {
   assignments,
   assignmentSubmissions,
   classrooms,
+  diagnosticAssessments,
   enrollments,
+  masteryCertificates,
   organizations,
   questions,
   remediationPlans,
@@ -47,7 +49,14 @@ export async function getParentPortalDashboard(params: {
   actorUserId: number;
   actorRole: UserRole;
 }): Promise<ParentPortalDashboardDto> {
-  if (params.actorRole !== 'parent' && params.actorRole !== 'platform_super_admin') {
+  const allowedRoles: UserRole[] = [
+    'parent',
+    'platform_super_admin',
+    'organization_admin',
+    'academic_supervisor',
+    'teacher',
+  ];
+  if (!allowedRoles.includes(params.actorRole)) {
     throw new Error('هذه البوابة مخصصة لأولياء الأمور فقط.');
   }
 
@@ -64,14 +73,64 @@ export async function getParentPortalDashboard(params: {
       throw new Error('المؤسسة غير موجودة.');
     }
 
-    const isAdminPreview = params.actorRole === 'platform_super_admin';
+    const isAdminPreview = params.actorRole !== 'parent';
 
-    const studentWhere = isAdminPreview
-      ? eq(students.organizationId, params.organizationId)
-      : and(
-          eq(students.organizationId, params.organizationId),
-          eq(students.guardianUserId, params.actorUserId)
+    // For teacher preview: strictly scope to students enrolled in that teacher's own classrooms!
+    let teacherAllowedStudentIds: number[] | null = null;
+    if (params.actorRole === 'teacher') {
+      const [teacherRow] = await withDbRetry(() =>
+        db
+          .select({ id: teachers.id })
+          .from(teachers)
+          .where(
+            and(
+              eq(teachers.organizationId, params.organizationId),
+              eq(teachers.userId, params.actorUserId)
+            )
+          )
+          .limit(1)
+      );
+      if (teacherRow) {
+        const ownClassStudents = await withDbRetry(() =>
+          db
+            .select({ studentId: enrollments.studentId })
+            .from(enrollments)
+            .innerJoin(classrooms, eq(enrollments.classroomId, classrooms.id))
+            .where(
+              and(
+                eq(enrollments.organizationId, params.organizationId),
+                eq(classrooms.teacherId, teacherRow.id),
+                eq(enrollments.status, 'active')
+              )
+            )
         );
+        teacherAllowedStudentIds = Array.from(new Set(ownClassStudents.map((r) => r.studentId)));
+      } else {
+        teacherAllowedStudentIds = [];
+      }
+    }
+
+    if (teacherAllowedStudentIds && teacherAllowedStudentIds.length === 0) {
+      return {
+        organizationId: orgRow.id,
+        organizationName: orgRow.name,
+        isAdminPreview,
+        children: [],
+      };
+    }
+
+    const studentWhere =
+      params.actorRole === 'parent'
+        ? and(
+            eq(students.organizationId, params.organizationId),
+            eq(students.guardianUserId, params.actorUserId)
+          )
+        : teacherAllowedStudentIds
+        ? and(
+            eq(students.organizationId, params.organizationId),
+            inArray(students.id, teacherAllowedStudentIds)
+          )
+        : eq(students.organizationId, params.organizationId);
 
     const rawStudentRows = await withDbRetry(() =>
       db
@@ -85,14 +144,17 @@ export async function getParentPortalDashboard(params: {
         .orderBy(students.gradeLevel, users.fullName)
     );
 
-    // Double-check per-student guardian authorization invariant
-    const authorizedStudents = rawStudentRows.filter((row) =>
-      canViewParentChild({
-        actorRole: params.actorRole,
-        actorUserId: params.actorUserId,
-        studentGuardianUserId: row.student.guardianUserId,
-      })
-    );
+    // Double-check per-student guardian authorization invariant for real parents
+    const authorizedStudents =
+      params.actorRole === 'parent'
+        ? rawStudentRows.filter((row) =>
+            canViewParentChild({
+              actorRole: params.actorRole,
+              actorUserId: params.actorUserId,
+              studentGuardianUserId: row.student.guardianUserId,
+            })
+          )
+        : rawStudentRows;
 
     if (authorizedStudents.length === 0) {
       return {
@@ -119,6 +181,8 @@ export async function getParentPortalDashboard(params: {
       prereqRows,
       remediationRows,
       submissionRows,
+      certRows,
+      diagRows,
     ] = await withDbRetry(() =>
       Promise.all([
         guardianIds.length > 0
@@ -197,6 +261,28 @@ export async function getParentPortalDashboard(params: {
             )
           )
           .orderBy(desc(assignments.createdAt)),
+        db
+          .select()
+          .from(masteryCertificates)
+          .where(
+            and(
+              eq(masteryCertificates.organizationId, params.organizationId),
+              inArray(masteryCertificates.studentId, studentIds),
+              isNull(masteryCertificates.revokedAt)
+            )
+          )
+          .orderBy(desc(masteryCertificates.issuedAt)),
+        db
+          .select()
+          .from(diagnosticAssessments)
+          .where(
+            and(
+              eq(diagnosticAssessments.organizationId, params.organizationId),
+              inArray(diagnosticAssessments.studentId, studentIds),
+              eq(diagnosticAssessments.status, 'completed')
+            )
+          )
+          .orderBy(desc(diagnosticAssessments.completedAt), desc(diagnosticAssessments.id)),
       ])
     );
 
@@ -306,6 +392,25 @@ export async function getParentPortalDashboard(params: {
         totalAttempts,
       });
 
+      const childCerts = certRows
+        .filter((c) => c.studentId === student.id)
+        .map((c) => ({
+          certificateCode: c.certificateCode,
+          unitTitle: c.unitTitle,
+          masteryScore: c.masteryScore,
+          issuedAt: c.issuedAt.toISOString(),
+        }));
+
+      const latestDiagRow = diagRows.find((d) => d.studentId === student.id);
+      const diagGap = latestDiagRow?.gapMapJson as
+        | {
+            strengths?: unknown[];
+            gaps?: unknown[];
+            summaryAr?: string;
+          }
+        | null
+        | undefined;
+
       return {
         studentId: student.id,
         fullName: studentUser.fullName,
@@ -333,6 +438,16 @@ export async function getParentPortalDashboard(params: {
         assignments: assignmentItems,
         homeSupportTips,
         lastActivityAt: lastActivityDates[0] ?? null,
+        certificates: childCerts,
+        latestDiagnostic: latestDiagRow
+          ? {
+              overallScore: latestDiagRow.overallScore,
+              strengthsCount: Array.isArray(diagGap?.strengths) ? diagGap.strengths.length : 0,
+              gapsCount: Array.isArray(diagGap?.gaps) ? diagGap.gaps.length : 0,
+              summaryAr: typeof diagGap?.summaryAr === 'string' ? diagGap.summaryAr : '',
+              completedAt: (latestDiagRow.completedAt ?? latestDiagRow.startedAt).toISOString(),
+            }
+          : null,
       };
     });
 

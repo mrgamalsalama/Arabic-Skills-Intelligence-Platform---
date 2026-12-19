@@ -24,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { ALL_ROLES, ROLE_METADATA, hasPermission, type UserRole } from '../../shared/rbac.ts';
+import { ROLE_METADATA, type UserRole } from '../../shared/rbac.ts';
 import { AdminSecuritySettingsModal } from '../auth/AdminSecuritySettingsModal.tsx';
 import type { NavSection } from '../views/OverviewView.tsx';
 
@@ -63,8 +63,12 @@ export function AppShell({
     memberships,
     allOrganizations,
     activeOrgId,
+    realRole,
     activeRole,
+    allowedPreviewRoles,
+    canPreviewAnyRole,
     isPreviewRole,
+    hasEffectiveActivePermission,
     setActiveOrgId,
     setPreviewRole,
     lockAdminSession,
@@ -75,7 +79,8 @@ export function AppShell({
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
 
-  const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
+  const isRealSuperAdmin = realRole === 'platform_super_admin';
+  const showSuperAdminControls = isRealSuperAdmin && !isPreviewRole;
 
   const navItems: Array<{
     id: NavSection;
@@ -94,8 +99,8 @@ export function AppShell({
       label: 'لوحة المعلم والواجبات',
       icon: ClipboardList,
       visible:
-        hasPermission(activeRole, 'teacher:view_own_classrooms') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms'),
+        hasEffectiveActivePermission('teacher:view_own_classrooms') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms'),
     },
     {
       id: 'practice',
@@ -107,7 +112,11 @@ export function AppShell({
       id: 'ai_tutor',
       label: 'المرشد الذكي',
       icon: Sparkles,
-      visible: activeRole !== 'parent',
+      visible:
+        activeRole === 'student' ||
+        activeRole === 'teacher' ||
+        activeRole === 'academic_supervisor' ||
+        activeRole === 'platform_super_admin',
     },
     {
       id: 'parent',
@@ -119,7 +128,7 @@ export function AppShell({
       id: 'reports',
       label: 'التقارير والتحليلات',
       icon: BarChart3,
-      visible: hasPermission(activeRole, 'org:view_reports'),
+      visible: hasEffectiveActivePermission('org:view_reports'),
     },
     {
       id: 'tracks',
@@ -131,7 +140,7 @@ export function AppShell({
       id: 'skills',
       label: 'خريطة المهارات',
       icon: BookOpen,
-      visible: true,
+      visible: activeRole !== 'student' && activeRole !== 'parent',
     },
     {
       id: 'questions',
@@ -140,50 +149,52 @@ export function AppShell({
       visible:
         activeRole === 'platform_super_admin' ||
         activeRole === 'academic_supervisor' ||
-        activeRole === 'teacher',
+        activeRole === 'teacher' ||
+        hasEffectiveActivePermission('academic:review_content'),
     },
     {
       id: 'organizations',
-      label: isSuperAdmin ? 'المؤسسات والمدارس' : 'إعدادات المؤسسة',
+      label: activeRole === 'platform_super_admin' ? 'المؤسسات والمدارس' : 'إعدادات المؤسسة',
       icon: Building2,
       visible:
-        hasPermission(activeRole, 'platform:manage_organizations') ||
-        hasPermission(activeRole, 'org:manage_settings'),
+        hasEffectiveActivePermission('platform:manage_organizations') ||
+        hasEffectiveActivePermission('org:manage_settings'),
     },
     {
       id: 'subscriptions',
       label: 'الاشتراكات والباقات',
       icon: CreditCard,
       visible:
-        hasPermission(activeRole, 'platform:manage_subscriptions') ||
-        hasPermission(activeRole, 'org:manage_settings'),
+        hasEffectiveActivePermission('platform:manage_subscriptions') ||
+        hasEffectiveActivePermission('org:manage_settings'),
     },
     {
       id: 'members',
       label: 'الأعضاء والصلاحيات',
       icon: Users,
       visible:
-        hasPermission(activeRole, 'org:manage_members') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms'),
+        hasEffectiveActivePermission('org:manage_members') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms') ||
+        activeRole === 'academic_supervisor',
     },
     {
       id: 'classrooms',
       label: 'الفصول الدراسية',
       icon: GraduationCap,
       visible:
-        hasPermission(activeRole, 'org:manage_classrooms') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms') ||
-        hasPermission(activeRole, 'teacher:view_own_classrooms'),
+        hasEffectiveActivePermission('org:manage_classrooms') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms') ||
+        hasEffectiveActivePermission('teacher:view_own_classrooms'),
     },
     {
       id: 'audit',
       label: 'سجل الأحداث',
       icon: Shield,
-      visible: hasPermission(activeRole, 'org:view_audit_logs'),
+      visible: hasEffectiveActivePermission('org:view_audit_logs'),
     },
   ];
 
-  const orgOptions = isSuperAdmin
+  const orgOptions = isRealSuperAdmin
     ? allOrganizations.map((o) => ({ id: o.id, name: o.name }))
     : memberships.map((m) => ({ id: m.organizationId, name: m.organizationName }));
 
@@ -243,7 +254,7 @@ export function AppShell({
             </div>
           </div>
 
-          {isSuperAdmin && (
+          {showSuperAdminControls && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -320,7 +331,7 @@ export function AppShell({
                 })}
             </nav>
             <div className="p-4 border-t border-slate-200 space-y-2">
-              {isSuperAdmin && (
+              {showSuperAdminControls && (
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
@@ -441,18 +452,18 @@ export function AppShell({
                       <span>إعادة عرض دليل الاستخدام</span>
                     </button>
 
-                    {isSuperAdmin && (
+                    {canPreviewAnyRole && (
                       <div className="mt-1 pt-2 border-t border-slate-100">
                         <div className="px-4 py-1 text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
                           <Eye className="w-3.5 h-3.5" />
-                          <span>معاينة واجهة ودليل الأدوار (للمدير)</span>
+                          <span>معاينة واجهة الأدوار التابعة</span>
                         </div>
-                        {ALL_ROLES.map((r: UserRole) => (
+                        {allowedPreviewRoles.map((r: UserRole) => (
                           <button
                             key={r}
                             type="button"
                             onClick={() => {
-                              setPreviewRole(r === 'platform_super_admin' ? null : r);
+                              setPreviewRole(r === realRole ? null : r);
                               onSelectSection('overview');
                               setHelpMenuOpen(false);
                             }}
@@ -463,6 +474,7 @@ export function AppShell({
                             }`}
                           >
                             {ROLE_METADATA[r].labelAr}
+                            {r === realRole ? ' (دورك الأساسي)' : ''}
                           </button>
                         ))}
                       </div>
@@ -474,13 +486,12 @@ export function AppShell({
           </div>
         </header>
 
-        {/* Role Preview Notice for Super Admin */}
+        {/* Hierarchical Role Preview Notice */}
         {isPreviewRole && (
           <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-8 py-2.5 flex items-center justify-between gap-4 text-xs text-amber-950">
             <span>
               أنت تعاين حاليًا واجهة ودليل الاستخدام لدور{' '}
-              <strong>{ROLE_METADATA[activeRole].labelAr}</strong> (للمعاينة والتأكد من تجربة
-              الأدوار).
+              <strong>{ROLE_METADATA[activeRole].labelAr}</strong> بصلاحيات هذا الدور فقط.
             </span>
             <button
               type="button"
@@ -490,7 +501,7 @@ export function AppShell({
               }}
               className="font-semibold underline hover:text-amber-900 whitespace-nowrap cursor-pointer"
             >
-              العودة لدور مدير المنصة
+              العودة لدور {ROLE_METADATA[realRole].labelAr}
             </button>
           </div>
         )}
@@ -499,7 +510,7 @@ export function AppShell({
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">{children}</main>
       </div>
 
-      {securityModalOpen && isSuperAdmin && (
+      {securityModalOpen && isRealSuperAdmin && (
         <AdminSecuritySettingsModal onClose={() => setSecurityModalOpen(false)} />
       )}
     </div>

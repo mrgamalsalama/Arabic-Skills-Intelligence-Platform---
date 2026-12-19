@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { apiClient } from '../../lib/apiClient.ts';
+import { apiClient, type SchoolDiagnosticSummaryDto } from '../../lib/apiClient.ts';
 import { ERROR_TYPE_LABELS, type ErrorType } from '../../shared/questions.ts';
 import {
   formatExecutiveReportCsv,
@@ -31,6 +31,7 @@ export function ExecutiveReportsView() {
   const { activeOrgId, activeOrgName } = useAuth();
   const [gradeBand, setGradeBand] = useState<GradeBandFilter>('all');
   const [report, setReport] = useState<ExecutiveReportDto | null>(null);
+  const [diagSummary, setDiagSummary] = useState<SchoolDiagnosticSummaryDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,8 +40,12 @@ export function ExecutiveReportsView() {
     setLoading(true);
     setError(null);
     try {
-      const { report: data } = await apiClient.getExecutiveReport(activeOrgId, gradeBand);
+      const [{ report: data }, diagRes] = await Promise.all([
+        apiClient.getExecutiveReport(activeOrgId, gradeBand),
+        apiClient.getSchoolDiagnosticSummary(activeOrgId).catch(() => null),
+      ]);
       setReport(data);
+      setDiagSummary(diagRes?.summary ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل التقرير المؤسسي.');
     } finally {
@@ -450,6 +455,82 @@ export function ExecutiveReportsView() {
               )}
             </section>
           </div>
+
+          {/* First-Week School Diagnostic Placement Report */}
+          {diagSummary && (
+            <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-[#0F5C5C]">
+                    تقرير جاهز للأسبوع الدراسي الأول · مبني على الاختبار التشخيصي السريع (٥ دقائق)
+                  </p>
+                  <h2 className="font-display text-base font-bold text-slate-900 mt-0.5">
+                    ملخّص التشخيص الأولي وخريطة الفجوات على مستوى المدرسة
+                  </h2>
+                </div>
+                <div className="text-xs text-slate-600 tabular-nums">
+                  أتمّ التشخيص: <strong>{diagSummary.assessedStudentsCount}</strong> من{' '}
+                  <strong>{diagSummary.totalStudentsInOrg}</strong> طالب ({diagSummary.completionRatePct}%) ·
+                  المتوسط العام: <strong>{diagSummary.averageScore}%</strong>
+                </div>
+              </div>
+
+              {diagSummary.assessedStudentsCount === 0 ? (
+                <p className="text-sm text-slate-500">
+                  لم يُتمّ أي طالب الاختبار التشخيصي الأولي بعد؛ فور إكماله من تبويب «التشخيص (٥ دقائق)»
+                  ستظهر خريطة الفجوات المدرسية هنا تلقائيًا.
+                </p>
+              ) : (
+                <div className="grid lg:grid-cols-12 gap-6">
+                  <div className="lg:col-span-7 space-y-3">
+                    <h3 className="text-xs font-semibold text-slate-700">
+                      أكثر المهارات التي تحتاج تقوية في الأسبوع الأول
+                    </h3>
+                    <div className="space-y-2.5">
+                      {diagSummary.topSchoolGaps.map((g) => (
+                        <div
+                          key={g.skillId}
+                          className="p-3 rounded-lg bg-[#F7F9FA] border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="font-semibold text-slate-900">
+                            {g.microSkillTag ? `${g.microSkillTag}: ` : ''}
+                            {g.skillTitle}
+                          </div>
+                          <div className="text-slate-600 tabular-nums shrink-0">
+                            متوسط الدقة {g.avgAccuracyPct}% · فجوة لدى {g.studentsWithGap} طالب
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 space-y-3">
+                    <h3 className="text-xs font-semibold text-slate-700">
+                      أحدث نتائج الطلاب التشخيصية
+                    </h3>
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                      {diagSummary.recentAssessments.map((item, idx) => (
+                        <div
+                          key={`${item.studentName}-${idx}`}
+                          className="p-3 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="font-semibold text-slate-900">{item.studentName}</div>
+                            <div className="text-slate-500 tabular-nums">
+                              قوة: {item.strengthsCount} · فجوات: {item.gapsCount}
+                            </div>
+                          </div>
+                          <span className="font-display font-bold text-sm text-[#0F5C5C] tabular-nums">
+                            {item.overallScore}%
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
         </>
       ) : null}
     </div>

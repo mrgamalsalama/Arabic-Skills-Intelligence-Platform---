@@ -11,6 +11,7 @@ import type {
   DuplicateStrategy,
   RawBulkMemberRow,
 } from '../shared/bulkImport.ts';
+import type { SkillUnitDto } from '../shared/skillUnits.ts';
 import type {
   AdminSecurityStatusDto,
   AiFeedbackItemDto,
@@ -840,4 +841,393 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+
+  // Skill Units & Micro-Skills (e.g., وحدة الفاعل ف-1 إلى ف-8)
+  listSkillUnits: (params?: {
+    organizationId?: number | null;
+    subjectCode?: string;
+    trackType?: string;
+    includeDrafts?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.subjectCode && params.subjectCode !== 'all') qs.set('subjectCode', params.subjectCode);
+    if (params?.trackType && params.trackType !== 'all') qs.set('trackType', params.trackType);
+    if (params?.includeDrafts) qs.set('includeDrafts', 'true');
+    const str = qs.toString();
+    return apiRequest<{ units: SkillUnitDto[] }>(`/api/units${str ? `?${str}` : ''}`);
+  },
+
+  createSkillUnit: (input: {
+    organizationId?: number | null;
+    subjectCode: string;
+    unitCode: string;
+    title: string;
+    subtitle: string;
+    description: string;
+    trackType: 'micro_skills' | 'linguistic_foundations' | 'graded_grammar';
+    grammarTier?: 'foundational' | 'intermediate' | 'advanced' | null;
+    minGrade: number;
+    maxGrade: number;
+    microSkills: Array<{
+      microSkillTag: string;
+      title: string;
+      description: string;
+      isUnitMasteryExam?: boolean;
+    }>;
+  }) =>
+    apiRequest<{
+      unit: {
+        unitId: number;
+        unitCode: string;
+        createdMicroSkillsCount: number;
+        publishStatus: 'draft' | 'published';
+      };
+    }>('/api/units', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        organizationId: input.organizationId ?? undefined,
+      }),
+    }),
+
+  publishSkillUnit: (unitId: number, organizationId?: number | null) =>
+    apiRequest<{ unit: { unitId: number; unitCode: string; title: string } }>(
+      `/api/units/${unitId}/publish`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ organizationId: organizationId ?? undefined }),
+      }
+    ),
+
+  updateMemberDelegations: (
+    orgId: number,
+    memberId: number,
+    delegatedPermissions: string[]
+  ) =>
+    apiRequest<{
+      delegation: { memberId: number; role: string; delegatedPermissions: string[] };
+    }>(`/api/organizations/${orgId}/members/${memberId}/delegations`, {
+      method: 'PATCH',
+      body: JSON.stringify({ delegatedPermissions }),
+    }),
+
+  // ============================================================
+  // Competitive Mastery Suite (Diagnostic, Spaced Rep, Certificates, Sentence Lab)
+  // ============================================================
+  getMasterySuiteOverview: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<MasterySuiteOverviewDto>(`/api/mastery-suite/overview${qs}`);
+  },
+
+  startDiagnosticPlacement: (organizationId?: number | null) =>
+    apiRequest<DiagnosticStartResponseDto>('/api/mastery-suite/diagnostic/start', {
+      method: 'POST',
+      body: JSON.stringify({ organizationId: organizationId ?? undefined }),
+    }),
+
+  submitDiagnosticPlacement: (
+    diagnosticId: number,
+    input: {
+      organizationId?: number | null;
+      elapsedSec: number;
+      answers: Array<{ questionId: number; submittedAnswer: Record<string, unknown> }>;
+    }
+  ) =>
+    apiRequest<{ diagnostic: DiagnosticRecordClientDto }>(
+      `/api/mastery-suite/diagnostic/${diagnosticId}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: input.organizationId ?? undefined,
+          elapsedSec: input.elapsedSec,
+          answers: input.answers,
+        }),
+      }
+    ),
+
+  getSchoolDiagnosticSummary: (orgId: number) =>
+    apiRequest<{ summary: SchoolDiagnosticSummaryDto }>(
+      `/api/mastery-suite/diagnostic/school-summary/${orgId}`
+    ),
+
+  startSpacedReviewQuiz: (reviewId: number, organizationId?: number | null) =>
+    apiRequest<SpacedReviewQuizDto>(`/api/mastery-suite/spaced-repetition/${reviewId}/start`, {
+      method: 'POST',
+      body: JSON.stringify({ organizationId: organizationId ?? undefined }),
+    }),
+
+  submitSpacedReviewQuiz: (
+    reviewId: number,
+    input: {
+      organizationId?: number | null;
+      answers: Array<{ questionId: number; submittedAnswer: Record<string, unknown> }>;
+    }
+  ) =>
+    apiRequest<{
+      result: {
+        passed: boolean;
+        scorePct: number;
+        correctCount: number;
+        totalCount: number;
+        nextStage: number;
+        nextIntervalDays: number;
+        nextDueAt: string;
+        retentionScore: number;
+        status: string;
+        messageAr: string;
+      };
+    }>(`/api/mastery-suite/spaced-repetition/${reviewId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        answers: input.answers,
+      }),
+    }),
+
+  claimUnitCertificate: (unitId: number, organizationId?: number | null) =>
+    apiRequest<{ certificate: MasteryCertificateClientDto }>(
+      '/api/mastery-suite/certificates/claim',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          unitId,
+          organizationId: organizationId ?? undefined,
+        }),
+      }
+    ),
+
+  verifyCertificateByCode: (code: string) =>
+    apiRequest<{
+      found: boolean;
+      certificate?: Omit<MasteryCertificateClientDto, 'id' | 'unitId'>;
+    }>(`/api/mastery-suite/certificates/verify/${encodeURIComponent(code.trim())}`),
+
+  submitSentenceLabAttempt: (input: {
+    organizationId?: number | null;
+    exerciseCode: string;
+    mode: 'role_tagging' | 'inflection_marking';
+    selectedRolesByIndex?: Record<string, 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other'>;
+    selectedMark?: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+  }) =>
+    apiRequest<SentenceLabSubmitResponseDto>('/api/mastery-suite/sentence-lab/submit', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        organizationId: input.organizationId ?? undefined,
+      }),
+    }),
 };
+
+export interface DiagnosticSkillResultClientDto {
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  microSkillTag: string | null;
+  unitId: number | null;
+  unitTitle: string | null;
+  attempted: number;
+  correct: number;
+  accuracyPct: number;
+  band: 'strength' | 'developing' | 'gap';
+}
+
+export interface DiagnosticGapMapClientDto {
+  overallScore: number;
+  totalQuestions: number;
+  correctCount: number;
+  strengths: DiagnosticSkillResultClientDto[];
+  developing: DiagnosticSkillResultClientDto[];
+  gaps: DiagnosticSkillResultClientDto[];
+  skillBreakdown: DiagnosticSkillResultClientDto[];
+  recommendedSkillIds: number[];
+  recommendedPathTitles: string[];
+  summaryAr: string;
+}
+
+export interface DiagnosticRecordClientDto {
+  id: number;
+  status: string;
+  durationLimitSec: number;
+  elapsedSec: number;
+  totalQuestions: number;
+  correctCount: number;
+  overallScore: number;
+  gapMap: DiagnosticGapMapClientDto | null;
+  startedAt: string;
+  completedAt: string | null;
+}
+
+export interface DiagnosticStartResponseDto {
+  diagnosticId: number;
+  durationLimitSec: number;
+  startedAt: string;
+  questions: Array<
+    StudentSafeQuestionPayload & {
+      skillCode: string;
+      skillTitle: string;
+      microSkillTag: string | null;
+      unitTitle: string | null;
+    }
+  >;
+}
+
+export interface SchoolDiagnosticSummaryDto {
+  organizationId: number;
+  totalStudentsInOrg: number;
+  assessedStudentsCount: number;
+  completionRatePct: number;
+  averageScore: number;
+  topSchoolGaps: Array<{
+    skillId: number;
+    skillTitle: string;
+    microSkillTag: string | null;
+    studentsWithGap: number;
+    avgAccuracyPct: number;
+  }>;
+  recentAssessments: Array<{
+    studentName: string;
+    overallScore: number;
+    gapsCount: number;
+    strengthsCount: number;
+    completedAt: string;
+  }>;
+}
+
+export interface SpacedReviewItemClientDto {
+  id: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  microSkillTag: string | null;
+  unitTitle: string | null;
+  intervalStage: number;
+  intervalDays: number;
+  dueAt: string;
+  lastReviewedAt: string | null;
+  retentionScore: number;
+  consecutivePasses: number;
+  status: string;
+  dueState: 'due_now' | 'due_soon' | 'scheduled' | 'mastered_long_term';
+  daysRemaining: number;
+}
+
+export interface SpacedReviewQuizDto {
+  reviewId: number;
+  skillId: number;
+  skillTitle: string;
+  intervalStage: number;
+  intervalDays: number;
+  questions: StudentSafeQuestionPayload[];
+}
+
+export interface MasteryCertificateClientDto {
+  id: number;
+  certificateCode: string;
+  unitId: number;
+  recipientName: string;
+  organizationName: string;
+  unitTitle: string;
+  masteryScore: number;
+  verifiedSkillsCount: number;
+  totalSkillsCount: number;
+  issuedAt: string;
+  isValid: boolean;
+}
+
+export interface UnitCertificateProgressClientDto {
+  unitId: number;
+  unitCode: string;
+  unitTitle: string;
+  verifiedCount: number;
+  totalCount: number;
+  examVerified: boolean;
+  isEligible: boolean;
+  certificate: MasteryCertificateClientDto | null;
+}
+
+export interface SentenceLabSafeExerciseClientDto {
+  code: string;
+  microSkillTag: string;
+  titleAr: string;
+  difficulty: 'أساسي' | 'متوسط' | 'تحدٍّ';
+  promptRoleAr: string;
+  promptInflectionAr: string;
+  sentenceDisplay: string;
+  tokens: Array<{ index: number; text: string }>;
+  inflectionTarget: {
+    tokenIndex: number;
+    wordUnmarked: string;
+  };
+  roleTaggingSolved: boolean;
+  inflectionSolved: boolean;
+  bestRoleScore: number;
+  bestInflectionScore: number;
+}
+
+export type SentenceLabSubmitResponseDto =
+  | {
+      mode: 'role_tagging';
+      evaluation: {
+        exerciseCode: string;
+        isCorrect: boolean;
+        scoreAwarded: number;
+        correctTokens: number;
+        requiredTokens: number;
+        tokenResults: Array<{
+          index: number;
+          text: string;
+          expectedRole: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other';
+          selectedRole: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other' | null;
+          matched: boolean;
+        }>;
+        ruleSummaryAr: string;
+      };
+    }
+  | {
+      mode: 'inflection_marking';
+      evaluation: {
+        exerciseCode: string;
+        isCorrect: boolean;
+        scoreAwarded: number;
+        selectedMark: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+        correctMark: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+        wordMarked: string;
+        grammaticalCaseAr: string;
+        explanationAr: string;
+      };
+    };
+
+export interface MasterySuiteOverviewDto {
+  organizationId: number;
+  studentId: number;
+  diagnostics: DiagnosticRecordClientDto[];
+  spacedRepetition: {
+    dueNowCount: number;
+    dueSoonCount: number;
+    scheduledCount: number;
+    masteredLongTermCount: number;
+    reviews: SpacedReviewItemClientDto[];
+  };
+  certificates: MasteryCertificateClientDto[];
+  unitCertificates: UnitCertificateProgressClientDto[];
+  sentenceLab: {
+    totalExercises: number;
+    roleSolvedCount: number;
+    inflectionSolvedCount: number;
+    rolePalette: Array<{
+      role: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other';
+      labelAr: string;
+      shortAr: string;
+      hintAr: string;
+    }>;
+    inflectionMarks: Array<{
+      code: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+      labelAr: string;
+      symbol: string;
+      usageAr: string;
+    }>;
+    exercises: SentenceLabSafeExerciseClientDto[];
+  };
+}
+

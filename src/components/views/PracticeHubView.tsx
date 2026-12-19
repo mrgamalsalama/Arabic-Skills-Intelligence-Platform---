@@ -2,15 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
+  CalendarClock,
   ClipboardList,
   Compass,
+  Layers,
   Play,
   ShieldCheck,
   Sparkles,
   Target,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { apiClient } from '../../lib/apiClient.ts';
+import { apiClient, type MasterySuiteOverviewDto } from '../../lib/apiClient.ts';
 import {
   MASTERY_STATUS_LABELS,
   SESSION_TYPE_LABELS,
@@ -25,6 +27,11 @@ import type {
   PracticeSessionStateDto,
 } from '../../shared/types.ts';
 import { PracticeSessionPlayer } from '../practice/PracticeSessionPlayer.tsx';
+import { SkillUnitsSection } from '../units/SkillUnitsSection.tsx';
+import { DiagnosticPlacementPanel } from '../competitive/DiagnosticPlacementPanel.tsx';
+import { InteractiveSentenceLab } from '../competitive/InteractiveSentenceLab.tsx';
+import { SpacedRepetitionPanel } from '../competitive/SpacedRepetitionPanel.tsx';
+import { MasteryCertificatesPanel } from '../competitive/MasteryCertificatesPanel.tsx';
 
 interface PracticeHubViewProps {
   initialSkillId?: number;
@@ -34,9 +41,14 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   const { activeOrgId, subjects } = useAuth();
 
   const [dashboard, setDashboard] = useState<PracticeDashboardDto | null>(null);
+  const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
+  const [activeTab, setActiveTab] = useState<
+    'units' | 'diagnostic' | 'sentence_lab' | 'spaced_rep' | 'certificates'
+  >('units');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [startingSkillId, setStartingSkillId] = useState<number | null>(null);
+  const [unitsRefreshKey, setUnitsRefreshKey] = useState(0);
 
   // Filters
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
@@ -55,18 +67,30 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
     };
   } | null>(null);
 
+  const loadSuiteOverview = useCallback(async () => {
+    try {
+      const overview = await apiClient.getMasterySuiteOverview(activeOrgId);
+      setSuiteOverview(overview);
+    } catch {
+      // Non-blocking: core practice dashboard remains available
+    }
+  }, [activeOrgId]);
+
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.getPracticeDashboard(activeOrgId);
+      const [res] = await Promise.all([
+        apiClient.getPracticeDashboard(activeOrgId),
+        loadSuiteOverview(),
+      ]);
       setDashboard(res.dashboard);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل مساحة التدريب التكيفي.');
     } finally {
       setLoading(false);
     }
-  }, [activeOrgId]);
+  }, [activeOrgId, loadSuiteOverview]);
 
   useEffect(() => {
     void loadDashboard();
@@ -111,6 +135,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
         initialMastery={activeSessionBundle.mastery}
         onExit={() => {
           setActiveSessionBundle(null);
+          setUnitsRefreshKey((k) => k + 1);
           void loadDashboard();
         }}
         onStartAnotherSession={(skillId, sType) => {
@@ -129,17 +154,93 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="pb-6 border-b border-slate-200">
-        <p className="text-xs font-medium text-[#0F5C5C] mb-1">
-          المحرّك التكيفي وقياس الإتقان المتحقق · اللغة العربية (١–١٢)
-        </p>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
-          مساحة التدريب التكيفي والإتقان
-        </h1>
-        <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-          تدرّب على مهارات اللغة العربية بصعوبة تتكيّف تلقائيًا مع إجاباتك، وتعرّف على أسباب الأخطاء
-          بدقة، ثم أثبت إتقانك عبر اختبار تحقق مستقل بلا تلميحات.
-        </p>
+      <div className="pb-5 border-b border-slate-200 space-y-4">
+        <div>
+          <p className="text-xs font-medium text-[#0F5C5C] mb-1">
+            المحرّك التكيفي وقياس الإتقان المتحقق · اللغة العربية (١–١٢)
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
+            مساحة التدريب التكيفي والإتقان
+          </h1>
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
+            تدرّب على الوحدات والمهارات المصغّرة، واكتشف فجواتك في ٥ دقائق، وفكّك الجمل بصريًا في
+            مختبر الإعراب، وحافظ على ثبات القواعد بالتكرار المتباعد والشهادات الموثّقة.
+          </p>
+        </div>
+
+        {/* Clean Segmented Sub-Navigation for Competitive Mastery Suite */}
+        <nav
+          aria-label="أدوات التدريب والإتقان المتقدمة"
+          className="flex flex-wrap items-center gap-2 pt-1"
+        >
+          {[
+            {
+              id: 'units' as const,
+              label: 'الوحدات والتدريب',
+              icon: BookOpen,
+              count: null as string | null,
+            },
+            {
+              id: 'diagnostic' as const,
+              label: 'التشخيص (٥ دقائق)',
+              icon: Compass,
+              count: suiteOverview?.diagnostics[0]
+                ? `${suiteOverview.diagnostics[0].overallScore}%`
+                : null,
+            },
+            {
+              id: 'sentence_lab' as const,
+              label: 'مختبر الإعراب البصري',
+              icon: Layers,
+              count: suiteOverview
+                ? `${suiteOverview.sentenceLab.roleSolvedCount}/${suiteOverview.sentenceLab.totalExercises}`
+                : null,
+            },
+            {
+              id: 'spaced_rep' as const,
+              label: 'المراجعة المتباعدة',
+              icon: CalendarClock,
+              count: suiteOverview
+                ? suiteOverview.spacedRepetition.dueNowCount > 0
+                  ? `${suiteOverview.spacedRepetition.dueNowCount} مستحقة`
+                  : `${suiteOverview.spacedRepetition.reviews.length}`
+                : null,
+            },
+            {
+              id: 'certificates' as const,
+              label: 'الشهادات الموثّقة',
+              icon: Award,
+              count: suiteOverview ? `${suiteOverview.certificates.length}` : null,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{tab.label}</span>
+                {tab.count && (
+                  <span
+                    className={`text-[11px] font-medium tabular-nums ${
+                      isActive ? 'text-teal-100' : 'text-slate-500'
+                    }`}
+                  >
+                    · {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {error && (
@@ -151,7 +252,43 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
         </div>
       )}
 
-      {loading ? (
+      {activeTab === 'diagnostic' && suiteOverview ? (
+        <DiagnosticPlacementPanel
+          organizationId={activeOrgId}
+          diagnostics={suiteOverview.diagnostics}
+          onRefreshOverview={() => {
+            void loadDashboard();
+          }}
+          onStartRecommendedSkill={(skillId, sessionType) => {
+            void handleStartSession(skillId, sessionType);
+          }}
+        />
+      ) : activeTab === 'sentence_lab' && suiteOverview ? (
+        <InteractiveSentenceLab
+          organizationId={activeOrgId}
+          sentenceLab={suiteOverview.sentenceLab}
+          onRefreshOverview={() => {
+            void loadSuiteOverview();
+          }}
+        />
+      ) : activeTab === 'spaced_rep' && suiteOverview ? (
+        <SpacedRepetitionPanel
+          organizationId={activeOrgId}
+          spacedRepetition={suiteOverview.spacedRepetition}
+          onRefreshOverview={() => {
+            void loadSuiteOverview();
+          }}
+        />
+      ) : activeTab === 'certificates' && suiteOverview ? (
+        <MasteryCertificatesPanel
+          organizationId={activeOrgId}
+          certificates={suiteOverview.certificates}
+          unitCertificates={suiteOverview.unitCertificates}
+          onRefreshOverview={() => {
+            void loadSuiteOverview();
+          }}
+        />
+      ) : loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
             <div
@@ -221,6 +358,14 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
               </div>
             </div>
           </section>
+
+          {/* Interactive Skill Units & Micro-Skills (e.g., وحدة الفاعل ف-1 إلى ف-8) */}
+          <SkillUnitsSection
+            key={unitsRefreshKey}
+            onLaunchMicroSkill={(skillId, sessionType) => {
+              void handleStartSession(skillId, sessionType);
+            }}
+          />
 
           {/* Hero: Recommended Next Adaptive Action */}
           {dashboard.recommendedAction && (

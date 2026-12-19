@@ -7,7 +7,15 @@ import {
   registerAdminPinRequiredHandler,
   setAdminElevationToken,
 } from '../lib/apiClient.ts';
-import type { UserRole } from '../shared/rbac.ts';
+import {
+  canPreviewRole,
+  getAllowedPreviewRoles,
+  hasEffectivePermission,
+  hasPermission,
+  sanitizeDelegatedPermissions,
+  type Permission,
+  type UserRole,
+} from '../shared/rbac.ts';
 import type {
   AdminSecurityStatusDto,
   MembershipDto,
@@ -26,8 +34,13 @@ interface AuthContextValue {
   isAdminPortalUnlocked: boolean;
   activeOrgId: number | null;
   activeOrgName: string | null;
+  realRole: UserRole;
   activeRole: UserRole;
+  activeDelegatedPermissions: Permission[];
+  allowedPreviewRoles: readonly UserRole[];
+  canPreviewAnyRole: boolean;
   isPreviewRole: boolean;
+  hasEffectiveActivePermission: (permission: Permission) => boolean;
   loading: boolean;
   signingIn: boolean;
   error: string | null;
@@ -187,17 +200,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveOrgId = useCallback((orgId: number | null) => {
     setActiveOrgIdState(orgId);
+    setPreviewRoleState(null);
   }, []);
-
-  const setPreviewRole = useCallback(
-    (role: UserRole | null) => {
-      if (profile?.platformRole !== 'platform_super_admin') {
-        return;
-      }
-      setPreviewRoleState(role);
-    },
-    [profile?.platformRole]
-  );
 
   const isAdminPortalUnlocked = useMemo(() => {
     if (!profile) return false;
@@ -216,7 +220,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return memberships[0]?.role ?? 'student';
   }, [profile, memberships, activeOrgId]);
 
-  const activeRole: UserRole = previewRole ?? realRole;
+  const activeDelegatedPermissions: Permission[] = useMemo(() => {
+    if (realRole === 'platform_super_admin') return [];
+    const activeMembership = memberships.find((m) => m.organizationId === activeOrgId);
+    return sanitizeDelegatedPermissions(realRole, activeMembership?.delegatedPermissions);
+  }, [realRole, memberships, activeOrgId]);
+
+  const allowedPreviewRoles = useMemo(() => getAllowedPreviewRoles(realRole), [realRole]);
+  const canPreviewAnyRole = allowedPreviewRoles.length > 1;
+
+  const setPreviewRole = useCallback(
+    (role: UserRole | null) => {
+      if (role === null || role === realRole) {
+        setPreviewRoleState(null);
+        return;
+      }
+      if (!canPreviewRole(realRole, role)) {
+        return;
+      }
+      setPreviewRoleState(role);
+    },
+    [realRole]
+  );
+
+  useEffect(() => {
+    if (previewRole !== null && !canPreviewRole(realRole, previewRole)) {
+      setPreviewRoleState(null);
+    }
+  }, [previewRole, realRole]);
+
+  const isPreviewRole = previewRole !== null && previewRole !== realRole;
+  const activeRole: UserRole = isPreviewRole ? previewRole : realRole;
+
+  // CRITICAL: When previewing another role, evaluate ONLY the previewed role's base permissions
+  // so no elevated or delegated privileges from the real actor ever leak into the previewed UI.
+  const hasEffectiveActivePermission = useCallback(
+    (permission: Permission): boolean => {
+      if (isPreviewRole) {
+        return hasPermission(activeRole, permission);
+      }
+      return hasEffectivePermission(activeRole, permission, activeDelegatedPermissions);
+    },
+    [isPreviewRole, activeRole, activeDelegatedPermissions]
+  );
 
   const activeOrgName = useMemo(() => {
     if (activeOrgId === null) return null;
@@ -236,8 +282,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isAdminPortalUnlocked,
     activeOrgId,
     activeOrgName,
+    realRole,
     activeRole,
-    isPreviewRole: previewRole !== null && previewRole !== realRole,
+    activeDelegatedPermissions,
+    allowedPreviewRoles,
+    canPreviewAnyRole,
+    isPreviewRole,
+    hasEffectiveActivePermission,
     loading,
     signingIn,
     error,

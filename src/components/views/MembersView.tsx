@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FileSpreadsheet, Search, UserPlus, Users } from 'lucide-react';
+import { FileSpreadsheet, KeyRound, Search, UserPlus, Users, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
-import { ORG_ROLES, ROLE_METADATA, hasPermission, type OrgRole } from '../../shared/rbac.ts';
+import {
+  DELEGATABLE_PERMISSION_CATALOG,
+  ORG_ROLES,
+  ROLE_METADATA,
+  canDelegatePermissionsTo,
+  getGrantablePermissionsForTarget,
+  type OrgRole,
+  type Permission,
+} from '../../shared/rbac.ts';
 import type { OrgMemberDto } from '../../shared/types.ts';
 import { BulkMembersImportModal } from '../members/BulkMembersImportModal.tsx';
 
 export function MembersView() {
-  const { activeOrgId, activeOrgName, activeRole } = useAuth();
+  const { activeOrgId, activeOrgName, activeRole, hasEffectiveActivePermission } = useAuth();
   const [members, setMembers] = useState<OrgMemberDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +34,16 @@ export function MembersView() {
   const [submitting, setSubmitting] = useState(false);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
 
-  const canManage = hasPermission(activeRole, 'org:manage_members');
+  // Hierarchical Permission Delegation Modal State
+  const [delegatingMember, setDelegatingMember] = useState<OrgMemberDto | null>(null);
+  const [selectedDelegations, setSelectedDelegations] = useState<Permission[]>([]);
+  const [savingDelegations, setSavingDelegations] = useState(false);
+
+  const canManage = hasEffectiveActivePermission('org:manage_members');
+  const canDelegateAny =
+    activeRole === 'platform_super_admin' ||
+    activeRole === 'organization_admin' ||
+    activeRole === 'academic_supervisor';
 
   const fetchMembers = useCallback(async () => {
     if (!activeOrgId) return;
@@ -111,6 +128,47 @@ export function MembersView() {
     }
   };
 
+  const openDelegationModal = (member: OrgMemberDto) => {
+    const allowed = new Set<string>(getGrantablePermissionsForTarget(activeRole, member.role));
+    const current = (member.delegatedPermissions ?? []).filter((p): p is Permission =>
+      allowed.has(p)
+    );
+    setDelegatingMember(member);
+    setSelectedDelegations(current);
+  };
+
+  const toggleDelegationPermission = (perm: Permission) => {
+    setSelectedDelegations((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const handleSaveDelegations = async () => {
+    if (!activeOrgId || !delegatingMember) return;
+    setSavingDelegations(true);
+    setFeedback(null);
+    try {
+      await apiClient.updateMemberDelegations(
+        activeOrgId,
+        delegatingMember.memberId,
+        selectedDelegations
+      );
+      await fetchMembers();
+      setFeedback({
+        type: 'success',
+        text: `تم تحديث الصلاحيات الإضافية الممنوحة لـ «${delegatingMember.fullName}» وتوثيقها في سجل الأحداث.`,
+      });
+      setDelegatingMember(null);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذّر حفظ الصلاحيات الإضافية.',
+      });
+    } finally {
+      setSavingDelegations(false);
+    }
+  };
+
   const parentMembers = useMemo(
     () => members.filter((m) => m.role === 'parent' && m.status !== 'suspended'),
     [members]
@@ -172,6 +230,15 @@ export function MembersView() {
           }`}
         >
           {feedback.text}
+        </div>
+      )}
+
+      {canDelegateAny && (
+        <div className="p-4 rounded-xl bg-teal-50/60 border border-teal-200/80 text-xs text-slate-700 leading-relaxed">
+          <strong className="text-[#0F5C5C]">منح الصلاحيات الهرمي:</strong>{' '}
+          {activeRole === 'academic_supervisor'
+            ? 'بصفتك مشرفًا أكاديميًا، يمكنك منح المعلمين صلاحيات تربوية إضافية (مثل النشر المباشر للوحدات، مراجعة بنك الأسئلة، أو عرض التقارير) من زر «منح صلاحيات» بجانب كل معلم.'
+            : 'بصفتك مدير المؤسسة، يمكنك منح المشرفين الأكاديميين والمعلمين صلاحيات تشغيلية وتربوية إضافية مرنة من زر «منح صلاحيات» بجانب كل عضو.'}
         </div>
       )}
 
@@ -355,94 +422,225 @@ export function MembersView() {
                   <th className="px-6 py-3 font-medium">الاسم</th>
                   <th className="px-6 py-3 font-medium">البريد الإلكتروني</th>
                   <th className="px-6 py-3 font-medium">الدور</th>
-                  <th className="px-6 py-3 font-medium">التفاصيل</th>
+                  <th className="px-6 py-3 font-medium">التفاصيل والصلاحيات الإضافية</th>
                   <th className="px-6 py-3 font-medium">الحالة</th>
+                  {canDelegateAny && <th className="px-6 py-3 font-medium">تفويض الصلاحيات</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredMembers.map((member) => (
-                  <tr key={member.memberId} className="hover:bg-slate-50/70">
-                    <td className="px-6 py-3.5 font-medium text-slate-900">{member.fullName}</td>
-                    <td className="px-6 py-3.5 font-mono text-xs text-slate-600">{member.email}</td>
-                    <td className="px-6 py-3.5">
-                      {canManage ? (
-                        <select
-                          aria-label={`تغيير دور ${member.fullName}`}
-                          value={member.role}
-                          onChange={(e) =>
-                            void handleRoleChange(member.memberId, e.target.value as OrgRole)
-                          }
-                          className="px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white"
-                        >
-                          {ORG_ROLES.map((r) => (
-                            <option key={r} value={r}>
-                              {ROLE_METADATA[r].labelAr}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="text-slate-700">{ROLE_METADATA[member.role].labelAr}</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
-                      {member.role === 'student' ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span>{member.gradeLevel ? `الصف ${member.gradeLevel}` : 'طالب'}</span>
-                          {member.studentId && canManage ? (
-                            <select
-                              aria-label={`ولي أمر الطالب ${member.fullName}`}
-                              value={member.guardianUserId ?? ''}
-                              onChange={(e) =>
-                                void handleGuardianChange(
-                                  member.studentId!,
-                                  e.target.value ? Number(e.target.value) : null
-                                )
-                              }
-                              className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-700 max-w-[180px]"
-                            >
-                              <option value="">
-                                {parentMembers.length > 0
-                                  ? 'بدون ولي أمر مرتبط'
-                                  : 'أضف ولي أمر أولًا'}
+                {filteredMembers.map((member) => {
+                  const canDelegateToThisMember = canDelegatePermissionsTo(activeRole, member.role);
+                  const activeDelegatedCount = member.delegatedPermissions?.length ?? 0;
+
+                  return (
+                    <tr key={member.memberId} className="hover:bg-slate-50/70">
+                      <td className="px-6 py-3.5 font-medium text-slate-900">{member.fullName}</td>
+                      <td className="px-6 py-3.5 font-mono text-xs text-slate-600">
+                        {member.email}
+                      </td>
+                      <td className="px-6 py-3.5">
+                        {canManage ? (
+                          <select
+                            aria-label={`تغيير دور ${member.fullName}`}
+                            value={member.role}
+                            onChange={(e) =>
+                              void handleRoleChange(member.memberId, e.target.value as OrgRole)
+                            }
+                            className="px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white"
+                          >
+                            {ORG_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_METADATA[r].labelAr}
                               </option>
-                              {parentMembers.map((parent) => (
-                                <option key={parent.userId} value={parent.userId}>
-                                  ولي الأمر: {parent.fullName}
-                                </option>
-                              ))}
-                            </select>
-                          ) : member.guardianName ? (
-                            <span className="text-slate-500">· ولي الأمر: {member.guardianName}</span>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-slate-700">
+                            {ROLE_METADATA[member.role].labelAr}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-3.5 text-xs text-slate-600 tabular-nums">
+                        <div className="space-y-1">
+                          {member.role === 'student' ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span>
+                                {member.gradeLevel ? `الصف ${member.gradeLevel}` : 'طالب'}
+                              </span>
+                              {member.studentId && canManage ? (
+                                <select
+                                  aria-label={`ولي أمر الطالب ${member.fullName}`}
+                                  value={member.guardianUserId ?? ''}
+                                  onChange={(e) =>
+                                    void handleGuardianChange(
+                                      member.studentId!,
+                                      e.target.value ? Number(e.target.value) : null
+                                    )
+                                  }
+                                  className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-700 max-w-[180px]"
+                                >
+                                  <option value="">
+                                    {parentMembers.length > 0
+                                      ? 'بدون ولي أمر مرتبط'
+                                      : 'أضف ولي أمر أولًا'}
+                                  </option>
+                                  {parentMembers.map((parent) => (
+                                    <option key={parent.userId} value={parent.userId}>
+                                      ولي الأمر: {parent.fullName}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : member.guardianName ? (
+                                <span className="text-slate-500">
+                                  · ولي الأمر: {member.guardianName}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : member.role === 'teacher' && member.specialization ? (
+                            <div>{member.specialization}</div>
+                          ) : activeDelegatedCount === 0 ? (
+                            <div>—</div>
                           ) : null}
+
+                          {activeDelegatedCount > 0 && (
+                            <div className="text-[11px] font-medium text-[#0F5C5C]">
+                              +{activeDelegatedCount} صلاحية إضافية:{' '}
+                              {(member.delegatedPermissions ?? [])
+                                .map((p) => DELEGATABLE_PERMISSION_CATALOG[p]?.labelAr ?? p)
+                                .join(' · ')}
+                            </div>
+                          )}
                         </div>
-                      ) : member.role === 'teacher' && member.specialization ? (
-                        member.specialization
-                      ) : (
-                        '—'
+                      </td>
+                      <td className="px-6 py-3.5 text-xs">
+                        <span
+                          className={
+                            member.status === 'active'
+                              ? 'text-emerald-700 font-medium'
+                              : 'text-amber-700 font-medium'
+                          }
+                        >
+                          {member.status === 'active'
+                            ? 'نشط'
+                            : member.status === 'invited'
+                            ? 'بانتظار الدخول الأول'
+                            : 'موقوف'}
+                        </span>
+                      </td>
+                      {canDelegateAny && (
+                        <td className="px-6 py-3.5 text-xs">
+                          {canDelegateToThisMember ? (
+                            <button
+                              type="button"
+                              onClick={() => openDelegationModal(member)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 font-medium text-[#0F5C5C] bg-teal-50/70 hover:bg-teal-100 border border-teal-200/80 rounded-lg whitespace-nowrap cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>منح صلاحيات</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
                       )}
-                    </td>
-                    <td className="px-6 py-3.5 text-xs">
-                      <span
-                        className={
-                          member.status === 'active'
-                            ? 'text-emerald-700 font-medium'
-                            : 'text-amber-700 font-medium'
-                        }
-                      >
-                        {member.status === 'active'
-                          ? 'نشط'
-                          : member.status === 'invited'
-                          ? 'بانتظار الدخول الأول'
-                          : 'موقوف'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      {/* Hierarchical Permission Delegation Modal */}
+      {delegatingMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delegate-modal-title"
+            className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h2
+                  id="delegate-modal-title"
+                  className="font-display text-base font-bold text-slate-900"
+                >
+                  منح صلاحيات إضافية — {delegatingMember.fullName}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  الدور الأساسي: {ROLE_METADATA[delegatingMember.role].labelAr}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={() => setDelegatingMember(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-3 max-h-[65vh] overflow-y-auto">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                حدّد الصلاحيات الإضافية التي ترغب في تفويضها لهذا العضو داخل المؤسسة. يُسجّل كل تعديل
+                تلقائيًا في سجل الأحداث الأمني.
+              </p>
+
+              <div className="space-y-2.5 pt-1">
+                {getGrantablePermissionsForTarget(activeRole, delegatingMember.role).map((perm) => {
+                  const meta = DELEGATABLE_PERMISSION_CATALOG[perm];
+                  if (!meta) return null;
+                  const checked = selectedDelegations.includes(perm);
+                  return (
+                    <label
+                      key={perm}
+                      className={`flex items-start gap-3 p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                        checked
+                          ? 'bg-teal-50/50 border-[#0F5C5C]/60'
+                          : 'bg-[#F7F9FA] border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleDelegationPermission(perm)}
+                        className="mt-1 accent-[#0F5C5C]"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-semibold text-slate-900">{meta.labelAr}</div>
+                        <div className="text-xs text-slate-600 leading-relaxed">
+                          {meta.descriptionAr}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex items-center justify-end gap-3 bg-[#F7F9FA]">
+              <button
+                type="button"
+                onClick={() => setDelegatingMember(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={savingDelegations}
+                onClick={() => void handleSaveDelegations()}
+                className="px-5 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                {savingDelegations ? 'جاري الحفظ...' : 'حفظ الصلاحيات الممنوحة'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {bulkModalOpen && activeOrgId && (
         <BulkMembersImportModal

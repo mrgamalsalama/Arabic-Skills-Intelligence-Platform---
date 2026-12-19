@@ -18,7 +18,6 @@ import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.ts
 import { TracksHubView } from './components/views/TracksHubView.tsx';
 import { SubscriptionsView } from './components/views/SubscriptionsView.tsx';
 import { AiTutorView } from './components/views/AiTutorView.tsx';
-import { hasPermission } from './shared/rbac.ts';
 import type { TrackType } from './shared/skills.ts';
 
 function PlatformWorkspace() {
@@ -28,6 +27,7 @@ function PlatformWorkspace() {
     isAdminPortalUnlocked,
     activeOrgId,
     activeRole,
+    hasEffectiveActivePermission,
     loading,
     error,
     refreshSession,
@@ -135,10 +135,19 @@ function PlatformWorkspace() {
   const canAccessQuestionBank =
     activeRole === 'platform_super_admin' ||
     activeRole === 'academic_supervisor' ||
-    activeRole === 'teacher';
+    activeRole === 'teacher' ||
+    hasEffectiveActivePermission('academic:review_content');
 
   const canAccessPractice =
     activeRole === 'student' || activeRole === 'platform_super_admin';
+
+  const canAccessSkillsMap = activeRole !== 'student' && activeRole !== 'parent';
+
+  const canAccessAiTutor =
+    activeRole === 'student' ||
+    activeRole === 'teacher' ||
+    activeRole === 'academic_supervisor' ||
+    activeRole === 'platform_super_admin';
 
   const handleNavigate = (section: NavSection, param?: string) => {
     if (section === 'skills' && param) {
@@ -177,19 +186,19 @@ function PlatformWorkspace() {
     setActiveSection('practice');
   };
 
-  // Guard view rendering strictly against active role permissions (server enforces independently too)
+  // Guard view rendering strictly against active role & effective permissions (server enforces independently too)
   const renderSection = () => {
     if (
       activeSection === 'teacher' &&
-      (hasPermission(activeRole, 'teacher:view_own_classrooms') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms'))
+      (hasEffectiveActivePermission('teacher:view_own_classrooms') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms'))
     ) {
       return <TeacherWorkspaceView onNavigate={(sec) => handleNavigate(sec)} />;
     }
     if (activeSection === 'practice' && canAccessPractice) {
       return <PracticeHubView initialSkillId={practiceSkillFilter} />;
     }
-    if (activeSection === 'ai_tutor' && activeRole !== 'parent') {
+    if (activeSection === 'ai_tutor' && canAccessAiTutor) {
       return <AiTutorView onNavigate={(sec) => handleNavigate(sec)} />;
     }
     if (
@@ -198,7 +207,7 @@ function PlatformWorkspace() {
     ) {
       return <ParentPortalView onNavigate={(sec) => handleNavigate(sec)} />;
     }
-    if (activeSection === 'reports' && hasPermission(activeRole, 'org:view_reports')) {
+    if (activeSection === 'reports' && hasEffectiveActivePermission('org:view_reports')) {
       return <ExecutiveReportsView />;
     }
     if (activeSection === 'tracks') {
@@ -206,11 +215,13 @@ function PlatformWorkspace() {
         <TracksHubView
           initialTrack={selectedTrackParam}
           onStartSkillPractice={canAccessPractice ? handleStartSkillPractice : undefined}
-          onOpenSkillsMap={(subjectCode) => handleNavigate('skills', subjectCode)}
+          onOpenSkillsMap={
+            canAccessSkillsMap ? (subjectCode) => handleNavigate('skills', subjectCode) : undefined
+          }
         />
       );
     }
-    if (activeSection === 'skills') {
+    if (activeSection === 'skills' && canAccessSkillsMap) {
       return (
         <SkillsMapView
           initialSubjectFilter={skillsSubjectFilter}
@@ -224,34 +235,35 @@ function PlatformWorkspace() {
     }
     if (
       activeSection === 'organizations' &&
-      (hasPermission(activeRole, 'platform:manage_organizations') ||
-        hasPermission(activeRole, 'org:manage_settings'))
+      (hasEffectiveActivePermission('platform:manage_organizations') ||
+        hasEffectiveActivePermission('org:manage_settings'))
     ) {
       return <OrganizationsView />;
     }
     if (
       activeSection === 'subscriptions' &&
-      (hasPermission(activeRole, 'platform:manage_subscriptions') ||
-        hasPermission(activeRole, 'org:manage_settings'))
+      (hasEffectiveActivePermission('platform:manage_subscriptions') ||
+        hasEffectiveActivePermission('org:manage_settings'))
     ) {
       return <SubscriptionsView />;
     }
     if (
       activeSection === 'members' &&
-      (hasPermission(activeRole, 'org:manage_members') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms'))
+      (hasEffectiveActivePermission('org:manage_members') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms') ||
+        activeRole === 'academic_supervisor')
     ) {
       return <MembersView />;
     }
     if (
       activeSection === 'classrooms' &&
-      (hasPermission(activeRole, 'org:manage_classrooms') ||
-        hasPermission(activeRole, 'academic:view_all_classrooms') ||
-        hasPermission(activeRole, 'teacher:view_own_classrooms'))
+      (hasEffectiveActivePermission('org:manage_classrooms') ||
+        hasEffectiveActivePermission('academic:view_all_classrooms') ||
+        hasEffectiveActivePermission('teacher:view_own_classrooms'))
     ) {
       return <ClassroomsView />;
     }
-    if (activeSection === 'audit' && hasPermission(activeRole, 'org:view_audit_logs')) {
+    if (activeSection === 'audit' && hasEffectiveActivePermission('org:view_audit_logs')) {
       return <AuditLogsView />;
     }
     return (

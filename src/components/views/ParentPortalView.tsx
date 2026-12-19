@@ -3,15 +3,20 @@ import {
   Award,
   BookOpen,
   CalendarClock,
+  Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   HeartHandshake,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
+  Target,
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
+import { ROLE_METADATA } from '../../shared/rbac.ts';
 import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shared/types.ts';
 import type { NavSection } from './OverviewView.tsx';
 
@@ -40,11 +45,20 @@ function formatDateAr(iso: string | null): string {
 }
 
 export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
-  const { activeOrgId, activeOrgName } = useAuth();
+  const { activeOrgId, activeOrgName, realRole, hasEffectiveActivePermission } = useAuth();
   const [dashboard, setDashboard] = useState<ParentPortalDashboardDto | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const handleCopyCode = (code: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode((curr) => (curr === code ? null : curr)), 2000);
+    }
+  };
 
   const loadDashboard = useCallback(async () => {
     if (!activeOrgId) return;
@@ -90,7 +104,9 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
             {dashboard?.organizationName ?? activeOrgName}
-            {dashboard?.isAdminPreview ? ' · وضع معاينة مدير المنصة' : ' · بوابة ولي الأمر'}
+            {dashboard?.isAdminPreview
+              ? ` · وضع معاينة (${ROLE_METADATA[realRole].shortAr})`
+              : ' · بوابة ولي الأمر'}
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
             متابعة تقدّم الأبناء وإتقان المهارات العربية
@@ -145,15 +161,17 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
               ? 'يمكنك إضافة طلاب وأولياء أمور وربط كل طالب بولي أمره من صفحة الأعضاء والصلاحيات لتظهر بياناتهم هنا فورًا.'
               : 'لحماية خصوصية الطلاب، لا تظهر هنا إلا بيانات الأبناء المرتبطين بحسابك مباشرة. يرجى التواصل مع إدارة المدرسة لربط حسابك بأبنائك من قائمة الأعضاء والصلاحيات.'}
           </p>
-          {dashboard?.isAdminPreview && onNavigate && (
-            <button
-              type="button"
-              onClick={() => onNavigate('members')}
-              className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors cursor-pointer"
-            >
-              الانتقال إلى الأعضاء والصلاحيات
-            </button>
-          )}
+          {dashboard?.isAdminPreview &&
+            hasEffectiveActivePermission('org:manage_members') &&
+            onNavigate && (
+              <button
+                type="button"
+                onClick={() => onNavigate('members')}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors cursor-pointer"
+              >
+                الانتقال إلى الأعضاء والصلاحيات
+              </button>
+            )}
         </section>
       ) : (
         <>
@@ -259,6 +277,106 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                     خطط دعم نشطة: {activeChild.summary.activeRemediationCount}
                   </div>
                 </div>
+              </div>
+
+              {/* Verified Mastery Certificates & 5-Minute Diagnostic Summary */}
+              <div className="grid lg:grid-cols-2 gap-6">
+                {/* Latest Diagnostic Summary */}
+                <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Target className="w-4 h-4 text-[#0369A1]" />
+                      <h3 className="font-display text-base font-semibold text-slate-900">
+                        نتيجة الاختبار التشخيصي الأولي (٥ دقائق)
+                      </h3>
+                    </div>
+                    {activeChild.latestDiagnostic && (
+                      <span className="font-display text-lg font-bold text-[#0F5C5C] tabular-nums">
+                        {activeChild.latestDiagnostic.overallScore}%
+                      </span>
+                    )}
+                  </div>
+
+                  {activeChild.latestDiagnostic ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                        <span className="text-[#15803D] font-semibold">
+                          نقاط قوة: {activeChild.latestDiagnostic.strengthsCount}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#B45309] font-semibold">
+                          فجوات ذات أولوية: {activeChild.latestDiagnostic.gapsCount}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>تاريخ التقييم: {formatDateAr(activeChild.latestDiagnostic.completedAt)}</span>
+                      </div>
+                      <p className="text-sm text-slate-700 leading-relaxed p-3.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
+                        {activeChild.latestDiagnostic.summaryAr}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-500 leading-relaxed">
+                      لم يُكمل الابن الاختبار التشخيصي الأولي بعد. عند إتمامه خلال ٥ دقائق من مساحة
+                      التدريب التكيفي ستظهر هنا خريطة نقاط القوة والفجوات اللغوية تلقائيًا.
+                    </p>
+                  )}
+                </section>
+
+                {/* Verified Unit Mastery Certificates */}
+                <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+                      <h3 className="font-display text-base font-semibold text-slate-900">
+                        شهادات الإتقان الموثّقة ({activeChild.certificates?.length ?? 0})
+                      </h3>
+                    </div>
+                  </div>
+
+                  {activeChild.certificates && activeChild.certificates.length > 0 ? (
+                    <div className="divide-y divide-slate-100">
+                      {activeChild.certificates.map((cert) => (
+                        <div
+                          key={cert.certificateCode}
+                          className="py-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 truncate">
+                              {cert.unitTitle}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                              الإتقان: <strong className="text-[#15803D]">{cert.masteryScore}%</strong> ·
+                              صدرت في {formatDateAr(cert.issuedAt)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCode(cert.certificateCode)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono font-medium text-[#0F5C5C] bg-teal-50/70 hover:bg-teal-100 border border-teal-200/80 rounded-lg shrink-0 cursor-pointer"
+                            title="نسخ رمز التحقق"
+                          >
+                            {copiedCode === cert.certificateCode ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>{cert.certificateCode}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-500 leading-relaxed">
+                      بمجرد إتمام الابن لاختبار إتقان أي وحدة مهارية كاملة، ستصدر شهادة موثّقة برمز
+                      تحقق فريد وتظهر هنا فورًا لإثبات الأثر التعليمي.
+                    </p>
+                  )}
+                </section>
               </div>
 
               {/* Actionable Home Support Guidance */}

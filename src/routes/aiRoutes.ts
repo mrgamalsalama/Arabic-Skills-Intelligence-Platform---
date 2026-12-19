@@ -17,7 +17,7 @@ import {
   type AiDraftQuestionType,
   type AiFeedbackType,
 } from '../shared/aiTutor.ts';
-import { hasPermission, type UserRole } from '../shared/rbac.ts';
+import { hasEffectivePermission, type UserRole } from '../shared/rbac.ts';
 
 const aiRouter = Router();
 
@@ -55,10 +55,13 @@ const rateFeedbackSchema = z.object({
 async function resolveActorRoleInOrg(
   req: AuthRequest,
   organizationId: number | null
-): Promise<{ ok: true; role: UserRole } | { ok: false; status: number; error: string }> {
+): Promise<
+  | { ok: true; role: UserRole; delegatedPermissions: string[] }
+  | { ok: false; status: number; error: string }
+> {
   const user = req.authUser!;
   if (user.platformRole === 'platform_super_admin') {
-    return { ok: true, role: 'platform_super_admin' };
+    return { ok: true, role: 'platform_super_admin', delegatedPermissions: [] };
   }
 
   if (organizationId === null) {
@@ -70,7 +73,15 @@ async function resolveActorRoleInOrg(
     return { ok: false, status: 403, error: 'ليست لديك عضوية نشطة ضمن هذه المؤسسة.' };
   }
 
-  return { ok: true, role: membership.role as UserRole };
+  const rawDelegated = Array.isArray(membership.delegatedPermissionsJson)
+    ? (membership.delegatedPermissionsJson as string[])
+    : [];
+
+  return {
+    ok: true,
+    role: membership.role as UserRole,
+    delegatedPermissions: rawDelegated,
+  };
 }
 
 // 1. Student Rule Simplification / Error Explanation / Guided Hint
@@ -141,8 +152,8 @@ aiRouter.post(
     }
 
     const canSummarize =
-      hasPermission(authz.role, 'teacher:view_own_classrooms') ||
-      hasPermission(authz.role, 'academic:view_all_classrooms');
+      hasEffectivePermission(authz.role, 'teacher:view_own_classrooms', authz.delegatedPermissions) ||
+      hasEffectivePermission(authz.role, 'academic:view_all_classrooms', authz.delegatedPermissions);
 
     if (!canSummarize) {
       return res.status(403).json({ error: 'لا تملك صلاحية إنشاء ملخص ذكي لبيانات الفصول.' });
@@ -185,6 +196,7 @@ aiRouter.post(
     const user = req.authUser!;
     let effectiveRole: UserRole | null =
       user.platformRole === 'platform_super_admin' ? 'platform_super_admin' : null;
+    let effectiveDelegated: string[] = [];
 
     if (!effectiveRole) {
       const rawOrgId = req.body?.organizationId ? Number(req.body.organizationId) : null;
@@ -192,19 +204,22 @@ aiRouter.post(
         const membership = await getUserOrgMembership(user.id, rawOrgId);
         if (membership && membership.status === 'active') {
           effectiveRole = membership.role as UserRole;
+          effectiveDelegated = Array.isArray(membership.delegatedPermissionsJson)
+            ? (membership.delegatedPermissionsJson as string[])
+            : [];
         }
       }
     }
 
     const canAuthorAiDraft =
       effectiveRole !== null &&
-      (hasPermission(effectiveRole, 'platform:manage_central_content') ||
-        hasPermission(effectiveRole, 'academic:review_content'));
+      (hasEffectivePermission(effectiveRole, 'platform:manage_central_content', effectiveDelegated) ||
+        hasEffectivePermission(effectiveRole, 'academic:review_content', effectiveDelegated));
 
     if (!canAuthorAiDraft || !effectiveRole) {
       return res.status(403).json({
         error:
-          'توليد مسودات الأسئلة بالذكاء الاصطناعي متاح فقط لمالك المنصة والمشرف الأكاديمي ضمن مسار المراجعة البشرية.',
+          'توليد مسودات الأسئلة بالذكاء الاصطناعي متاح فقط لمالك المنصة والمشرف الأكاديمي أو مَن فُوّض بصلاحية مراجعة بنك الأسئلة.',
       });
     }
 

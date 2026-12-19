@@ -29,7 +29,7 @@ type OrgFilterTab = 'all' | 'active' | 'trial' | 'suspended' | 'expiring';
 
 export function OrganizationsView() {
   const {
-    profile,
+    activeRole,
     allOrganizations,
     memberships,
     activeOrgId,
@@ -37,7 +37,7 @@ export function OrganizationsView() {
     refreshSession,
   } = useAuth();
 
-  const isSuperAdmin = profile?.platformRole === 'platform_super_admin';
+  const isSuperAdmin = activeRole === 'platform_super_admin';
 
   // Create form toggle (open automatically when 0 schools exist)
   const [showCreateForm, setShowCreateForm] = useState(allOrganizations.length === 0);

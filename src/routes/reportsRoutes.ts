@@ -61,14 +61,21 @@ reportsRouter.patch(
   }
 );
 
-// 2. Parent Portal Dashboard (Strictly isolated to linked children for `parent`, or preview for `platform_super_admin`)
+// 2. Parent Portal Dashboard (Linked children for `parent`, or tenant-scoped preview for leadership & teachers)
 reportsRouter.get(
   '/parent/dashboard',
   requireAuth,
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    if (role !== 'parent' && role !== 'platform_super_admin') {
+    const allowedPreviewRoles = new Set([
+      'parent',
+      'platform_super_admin',
+      'organization_admin',
+      'academic_supervisor',
+      'teacher',
+    ]);
+    if (!allowedPreviewRoles.has(role)) {
       return res.status(403).json({
         error: 'بوابة ولي الأمر مخصصة لأولياء الأمور لمتابعة أبنائهم المرتبطين بحساباتهم فقط.',
       });

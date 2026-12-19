@@ -12,7 +12,13 @@ import {
   userOnboardingProgress,
   users,
 } from '../db/schema.ts';
-import type { OrgRole } from '../shared/rbac.ts';
+import {
+  getGrantablePermissionsForTarget,
+  sanitizeDelegatedPermissions,
+  type OrgRole,
+  type Permission,
+  type UserRole,
+} from '../shared/rbac.ts';
 import { canAddSeatForRole } from '../shared/commercialTracks.ts';
 import {
   computeExtendedEndDate,
@@ -153,6 +159,10 @@ export async function listUserMemberships(userId: number): Promise<MembershipDto
       role: member.role as OrgRole,
       status: member.status,
       planCode: sub?.planCode ?? 'school_pilot',
+      delegatedPermissions: sanitizeDelegatedPermissions(
+        member.role as OrgRole,
+        member.delegatedPermissionsJson ?? []
+      ),
     }));
   } catch (error) {
     console.error('Failed to list user memberships:', error);
@@ -718,6 +728,10 @@ export async function listOrganizationMembers(organizationId: number): Promise<O
         : null,
       teacherId: teacher?.id ?? null,
       specialization: teacher?.specialization ?? null,
+      delegatedPermissions: sanitizeDelegatedPermissions(
+        member.role as OrgRole,
+        member.delegatedPermissionsJson ?? []
+      ),
     }));
   } catch (error) {
     console.error('Failed to list organization members:', error);
@@ -1325,3 +1339,95 @@ export async function assignStudentGuardian(params: {
     throw new Error('تعذّر تحديث ربط ولي الأمر بالطالب.', { cause: error });
   }
 }
+
+export async function updateOrganizationMemberDelegations(params: {
+  organizationId: number;
+  memberId: number;
+  requestedPermissions: string[];
+  actorUserId: number;
+  actorRole: UserRole;
+  ipAddress?: string | null;
+}): Promise<{ memberId: number; role: OrgRole; delegatedPermissions: Permission[] }> {
+  const [member] = await withDbRetry(() =>
+    db
+      .select()
+      .from(organizationMembers)
+      .where(
+        and(
+          eq(organizationMembers.id, params.memberId),
+          eq(organizationMembers.organizationId, params.organizationId)
+        )
+      )
+      .limit(1)
+  );
+
+  if (!member) {
+    throw new Error('MEMBER_NOT_FOUND:العضو غير موجود ضمن هذه المؤسسة.');
+  }
+
+  const targetRole = member.role as OrgRole;
+  const grantableByActor = getGrantablePermissionsForTarget(params.actorRole, targetRole);
+  if (grantableByActor.length === 0) {
+    throw new Error(
+      'DELEGATION_FORBIDDEN:لا يمكنك تعديل الصلاحيات الإضافية لهذا الدور وفق التسلسل الإداري.'
+    );
+  }
+
+  const grantableSet = new Set<string>(grantableByActor);
+  const existingSanitized = sanitizeDelegatedPermissions(
+    targetRole,
+    member.delegatedPermissionsJson ?? []
+  );
+
+  // Preserve any higher-level delegated permissions that the current actor is not authorized to revoke,
+  // while rejecting any requested permission outside the actor's grantable set (unless already present).
+  const nextSet = new Set<Permission>();
+  for (const perm of existingSanitized) {
+    if (!grantableSet.has(perm)) {
+      nextSet.add(perm);
+    }
+  }
+
+  for (const rawPerm of params.requestedPermissions) {
+    if (grantableSet.has(rawPerm)) {
+      nextSet.add(rawPerm as Permission);
+    } else if (!existingSanitized.includes(rawPerm as Permission)) {
+      throw new Error(
+        'DELEGATION_FORBIDDEN:تتضمن القائمة صلاحية غير مخوّل لك منحها لهذا الدور.'
+      );
+    }
+  }
+
+  const nextPermissions = Array.from(nextSet);
+
+  await withDbRetry(() =>
+    db
+      .update(organizationMembers)
+      .set({
+        delegatedPermissionsJson: nextPermissions,
+      })
+      .where(eq(organizationMembers.id, member.id))
+  );
+
+  await db.insert(auditLogs).values({
+    organizationId: params.organizationId,
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    action: 'member.delegations_updated',
+    resourceType: 'organization_member',
+    resourceId: String(member.id),
+    metadataJson: {
+      targetRole,
+      previousPermissions: existingSanitized,
+      nextPermissions,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return {
+    memberId: member.id,
+    role: targetRole,
+    delegatedPermissions: nextPermissions,
+  };
+}
+

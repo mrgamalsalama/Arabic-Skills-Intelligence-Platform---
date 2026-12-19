@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, GitBranch, Layers, Plus, Search } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
-import { hasPermission } from '../../shared/rbac.ts';
 import {
   COGNITIVE_LEVEL_LABELS,
   GRAMMAR_TIERS,
@@ -35,11 +34,11 @@ export function SkillsMapView({
   onOpenSkillQuestions,
   onStartSkillPractice,
 }: SkillsMapViewProps) {
-  const { activeRole, subjects } = useAuth();
+  const { subjects, hasEffectiveActivePermission } = useAuth();
 
-  const canManageSkills = hasPermission(activeRole, 'platform:manage_central_content');
+  const canManageSkills = hasEffectiveActivePermission('platform:manage_central_content');
   const canReviewSkills =
-    canManageSkills || hasPermission(activeRole, 'academic:review_content');
+    canManageSkills || hasEffectiveActivePermission('academic:review_content');
 
   // Filters
   const [subjectFilter, setSubjectFilter] = useState(initialSubjectFilter);

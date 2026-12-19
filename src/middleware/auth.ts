@@ -12,13 +12,19 @@ import {
   getUserOrgMembership,
 } from '../repositories/organizationsRepository.ts';
 import { syncAuthenticatedUser } from '../repositories/usersRepository.ts';
-import { hasPermission, type Permission, type UserRole } from '../shared/rbac.ts';
+import {
+  hasEffectivePermission,
+  sanitizeDelegatedPermissions,
+  type Permission,
+  type UserRole,
+} from '../shared/rbac.ts';
 import type { UserProfileDto } from '../shared/types.ts';
 
 export interface TenantContext {
   organizationId: number;
   role: UserRole;
   memberId: number | null;
+  delegatedPermissions: Permission[];
 }
 
 export interface AuthRequest extends Request {
@@ -183,6 +189,7 @@ export async function requireTenantAccess(
         organizationId: orgId,
         role: 'platform_super_admin',
         memberId: membership?.id ?? null,
+        delegatedPermissions: [],
       };
       return next();
     }
@@ -213,10 +220,15 @@ export async function requireTenantAccess(
       });
     }
 
+    const memberRole = membership.role as UserRole;
     req.tenant = {
       organizationId: orgId,
-      role: membership.role as UserRole,
+      role: memberRole,
       memberId: membership.id,
+      delegatedPermissions: sanitizeDelegatedPermissions(
+        memberRole,
+        membership.delegatedPermissionsJson ?? []
+      ),
     };
     return next();
   } catch (error) {
@@ -238,7 +250,10 @@ export function requirePermission(permission: Permission) {
         ? 'platform_super_admin'
         : undefined);
 
-    if (!role || !hasPermission(role, permission)) {
+    if (
+      !role ||
+      !hasEffectivePermission(role, permission, req.tenant?.delegatedPermissions ?? [])
+    ) {
       if (req.authUser) {
         void recordAuditLog({
           organizationId: req.tenant?.organizationId ?? null,

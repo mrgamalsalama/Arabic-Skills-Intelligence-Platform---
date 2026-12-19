@@ -28,6 +28,7 @@ import {
   listClassroomsForOrg,
   listOrganizationMembers,
   listUserMemberships,
+  updateOrganizationMemberDelegations,
   updateOrganizationMemberRole,
   updateOrganizationSettings,
 } from '../repositories/organizationsRepository.ts';
@@ -45,10 +46,12 @@ import {
   adminSecurityRouter,
   buildAdminSecurityStatus,
 } from './adminSecurityRoutes.ts';
+import { unitsRouter } from './unitsRoutes.ts';
+import { competitiveRouter } from './competitiveRoutes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
-  hasPermission,
+  hasEffectivePermission,
   isValidUserRole,
   type UserRole,
 } from '../shared/rbac.ts';
@@ -64,6 +67,8 @@ apiRouter.use('/questions', questionsRouter);
 apiRouter.use('/practice', practiceRouter);
 apiRouter.use('/ai', aiRouter);
 apiRouter.use('/admin-security', adminSecurityRouter);
+apiRouter.use('/units', unitsRouter);
+apiRouter.use('/mastery-suite', competitiveRouter);
 apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
 apiRouter.use(phase8Router);
@@ -118,6 +123,10 @@ const addMemberSchema = z.object({
 const updateMemberSchema = z.object({
   role: z.enum(ORG_ROLES as [string, ...string[]]).optional(),
   status: z.enum(['active', 'invited', 'suspended']).optional(),
+});
+
+const updateMemberDelegationsSchema = z.object({
+  delegatedPermissions: z.array(z.string().trim().min(3).max(64)).max(20),
 });
 
 const bulkImportMembersSchema = z.object({
@@ -277,7 +286,11 @@ apiRouter.get(
       }
 
       // Apply least-privilege: hide audit logs from roles without audit permission
-      const canSeeAudit = hasPermission(req.tenant!.role, 'org:view_audit_logs');
+      const canSeeAudit = hasEffectivePermission(
+        req.tenant!.role,
+        'org:view_audit_logs',
+        req.tenant!.delegatedPermissions
+      );
       return res.json({
         ...overview,
         recentAuditLogs: canSeeAudit ? overview.recentAuditLogs : [],
@@ -370,9 +383,10 @@ apiRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
+    const delegated = req.tenant!.delegatedPermissions;
     if (
-      !hasPermission(role, 'org:manage_members') &&
-      !hasPermission(role, 'academic:view_all_classrooms')
+      !hasEffectivePermission(role, 'org:manage_members', delegated) &&
+      !hasEffectivePermission(role, 'academic:view_all_classrooms', delegated)
     ) {
       return res.status(403).json({ error: 'لا تملك صلاحية عرض قائمة أعضاء المؤسسة.' });
     }
@@ -501,6 +515,56 @@ apiRouter.patch(
   }
 );
 
+apiRouter.patch(
+  '/organizations/:orgId/members/:memberId/delegations',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const memberId = Number(req.params.memberId);
+    if (!Number.isInteger(memberId) || memberId <= 0) {
+      return res.status(400).json({ error: 'معرّف العضو غير صالح.' });
+    }
+
+    const actorRole = req.tenant!.role;
+    if (
+      actorRole !== 'platform_super_admin' &&
+      actorRole !== 'organization_admin' &&
+      actorRole !== 'academic_supervisor'
+    ) {
+      return res.status(403).json({
+        error: 'منح الصلاحيات الإضافية متاح فقط لمدير المنصة ومدير المدرسة والمشرف الأكاديمي.',
+      });
+    }
+
+    const parsed = updateMemberDelegationsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'بيانات الصلاحيات الإضافية غير صالحة.' });
+    }
+
+    try {
+      const updated = await updateOrganizationMemberDelegations({
+        organizationId: req.tenant!.organizationId,
+        memberId,
+        requestedPermissions: parsed.data.delegatedPermissions,
+        actorUserId: req.authUser!.id,
+        actorRole,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json({ delegation: updated });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.message.startsWith('MEMBER_NOT_FOUND:')) {
+        return res.status(404).json({ error: error.message.replace('MEMBER_NOT_FOUND:', '') });
+      }
+      if (error instanceof Error && error.message.startsWith('DELEGATION_FORBIDDEN:')) {
+        return res.status(403).json({ error: error.message.replace('DELEGATION_FORBIDDEN:', '') });
+      }
+      const message = error instanceof Error ? error.message : 'تعذّر تحديث الصلاحيات الإضافية.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
 // 6. Classrooms & Enrollments (Strict Tenant & Teacher-Scope Isolation)
 apiRouter.get(
   '/organizations/:orgId/classrooms',
@@ -508,8 +572,9 @@ apiRouter.get(
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const role = req.tenant!.role;
-    const canViewAll = hasPermission(role, 'academic:view_all_classrooms');
-    const canViewOwn = hasPermission(role, 'teacher:view_own_classrooms');
+    const delegated = req.tenant!.delegatedPermissions;
+    const canViewAll = hasEffectivePermission(role, 'academic:view_all_classrooms', delegated);
+    const canViewOwn = hasEffectivePermission(role, 'teacher:view_own_classrooms', delegated);
 
     if (!canViewAll && !canViewOwn) {
       return res.status(403).json({ error: 'لا تملك صلاحية استعراض فصول المؤسسة.' });

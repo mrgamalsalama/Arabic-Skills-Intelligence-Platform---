@@ -26,7 +26,6 @@ import {
   type GradeBand,
   type QuestionType,
 } from '../../shared/questions.ts';
-import { hasPermission } from '../../shared/rbac.ts';
 import type {
   AiFeedbackItemDto,
   AiFeedbackListResponseDto,
@@ -44,15 +43,15 @@ interface AiTutorViewProps {
 }
 
 export function AiTutorView({ onNavigate }: AiTutorViewProps) {
-  const { activeOrgId, activeRole } = useAuth();
+  const { activeOrgId, hasEffectiveActivePermission } = useAuth();
 
   const canTeacherSummary =
-    hasPermission(activeRole, 'teacher:view_own_classrooms') ||
-    hasPermission(activeRole, 'academic:view_all_classrooms');
+    hasEffectiveActivePermission('teacher:view_own_classrooms') ||
+    hasEffectiveActivePermission('academic:view_all_classrooms');
 
   const canGenerateDrafts =
-    hasPermission(activeRole, 'platform:manage_central_content') ||
-    hasPermission(activeRole, 'academic:review_content');
+    hasEffectiveActivePermission('platform:manage_central_content') ||
+    hasEffectiveActivePermission('academic:review_content');
 
   const [activeTab, setActiveTab] = useState<AiTab>('tutor');
 

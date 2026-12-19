@@ -42,6 +42,7 @@ export interface MembershipDto {
   role: OrgRole;
   status: string;
   planCode: string;
+  delegatedPermissions?: string[];
 }
 
 export interface AdminSecurityStatusDto {
@@ -77,6 +78,7 @@ export interface OrgMemberDto {
   guardianName?: string | null;
   teacherId?: number | null;
   specialization?: string | null;
+  delegatedPermissions?: string[];
 }
 
 export interface ClassroomDto {
@@ -688,6 +690,19 @@ export interface ParentChildSummaryDto {
   assignments: ParentChildAssignmentDto[];
   homeSupportTips: string[];
   lastActivityAt: string | null;
+  certificates?: Array<{
+    certificateCode: string;
+    unitTitle: string;
+    masteryScore: number;
+    issuedAt: string;
+  }>;
+  latestDiagnostic?: {
+    overallScore: number;
+    strengthsCount: number;
+    gapsCount: number;
+    summaryAr: string;
+    completedAt: string;
+  } | null;
 }
 
 export interface ParentPortalDashboardDto {
