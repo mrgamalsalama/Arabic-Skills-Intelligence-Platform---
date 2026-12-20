@@ -19,6 +19,26 @@ import {
   WASL_QATA_UNIT,
 } from './unitsData/batch1SpellingMorphUnits.ts';
 import {
+  MAFAEL_UNIT,
+  TAMYIZ_NIDA_UNIT,
+  TAWABI_UNIT,
+} from './unitsData/batch2GrammarUnits.ts';
+import {
+  ALIF_HAMZA_END_UNIT,
+  MUSHTAQAT_UNIT,
+  SAHIH_MUTAL_UNIT,
+} from './unitsData/batch2SpellingMorphUnits.ts';
+import {
+  ASALIB_SARF_UNIT,
+  MASADIR_MUSHTAQ_ADV_UNIT,
+  TARQIM_HADHF_UNIT,
+} from './unitsData/batch3CoreUnits.ts';
+import {
+  RH_BADI_UNIT,
+  RH_BAYAN_UNIT,
+  RH_MAANI_UNIT,
+} from './unitsData/batch3RhetoricUnits.ts';
+import {
   AL_MAFOOL_UNIT,
   AL_MUBTADA_UNIT,
   KANA_UNIT,
@@ -1325,7 +1345,7 @@ export const AL_FAIL_UNIT: SeedUnitDefinition = {
 };
 
 export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
-  // سلم النحو المتدرج (GR: 1..12)
+  // سلم النحو المتدرج (GR: 1..15)
   KALIMA_UNIT,
   IRAB_UNIT,
   AL_MUBTADA_UNIT,
@@ -1336,13 +1356,26 @@ export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
   MAJRUR_UNIT,
   MUDARI_UNIT,
   NAIB_FAIL_UNIT,
+  MAFAEL_UNIT,
   NAAT_HAL_UNIT,
-  // سلم الإملاء والرسم (SP: 101..103)
+  TAWABI_UNIT,
+  TAMYIZ_NIDA_UNIT,
+  ASALIB_SARF_UNIT,
+  // سلم الإملاء والرسم (SP: 101..105)
   WASL_QATA_UNIT,
   TAA_HAA_UNIT,
   HAMZA_UNIT,
-  // سلم الصرف والبنية (MO: 201)
+  ALIF_HAMZA_END_UNIT,
+  TARQIM_HADHF_UNIT,
+  // سلم الصرف والبنية (MO: 201..204)
   MIZAN_SARFI_UNIT,
+  SAHIH_MUTAL_UNIT,
+  MUSHTAQAT_UNIT,
+  MASADIR_MUSHTAQ_ADV_UNIT,
+  // سلم البلاغة والتذوق الأدبي (RH: 301..303)
+  RH_BAYAN_UNIT,
+  RH_MAANI_UNIT,
+  RH_BADI_UNIT,
 ];
 
 let seedPromise: Promise<void> | null = null;

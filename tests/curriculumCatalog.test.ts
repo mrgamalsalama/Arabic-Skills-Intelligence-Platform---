@@ -11,6 +11,26 @@ import {
   WASL_QATA_UNIT,
 } from '../src/repositories/unitsData/batch1SpellingMorphUnits.ts';
 import {
+  MAFAEL_UNIT,
+  TAMYIZ_NIDA_UNIT,
+  TAWABI_UNIT,
+} from '../src/repositories/unitsData/batch2GrammarUnits.ts';
+import {
+  ALIF_HAMZA_END_UNIT,
+  MUSHTAQAT_UNIT,
+  SAHIH_MUTAL_UNIT,
+} from '../src/repositories/unitsData/batch2SpellingMorphUnits.ts';
+import {
+  ASALIB_SARF_UNIT,
+  MASADIR_MUSHTAQ_ADV_UNIT,
+  TARQIM_HADHF_UNIT,
+} from '../src/repositories/unitsData/batch3CoreUnits.ts';
+import {
+  RH_BADI_UNIT,
+  RH_BAYAN_UNIT,
+  RH_MAANI_UNIT,
+} from '../src/repositories/unitsData/batch3RhetoricUnits.ts';
+import {
   AL_MAFOOL_UNIT,
   AL_MUBTADA_UNIT,
   KANA_UNIT,
@@ -47,7 +67,7 @@ const VALID_ERROR_TYPES = new Set([
   'prerequisite_gap',
 ]);
 
-const FOURTEEN_CATALOG_UNITS = [
+const TWENTY_SIX_CATALOG_UNITS = [
   KALIMA_UNIT,
   IRAB_UNIT,
   AL_MUBTADA_UNIT,
@@ -57,26 +77,38 @@ const FOURTEEN_CATALOG_UNITS = [
   MAJRUR_UNIT,
   MUDARI_UNIT,
   NAIB_FAIL_UNIT,
+  MAFAEL_UNIT,
   NAAT_HAL_UNIT,
+  TAWABI_UNIT,
+  TAMYIZ_NIDA_UNIT,
+  ASALIB_SARF_UNIT,
   WASL_QATA_UNIT,
   TAA_HAA_UNIT,
   HAMZA_UNIT,
+  ALIF_HAMZA_END_UNIT,
+  TARQIM_HADHF_UNIT,
   MIZAN_SARFI_UNIT,
+  SAHIH_MUTAL_UNIT,
+  MUSHTAQAT_UNIT,
+  MASADIR_MUSHTAQ_ADV_UNIT,
+  RH_BAYAN_UNIT,
+  RH_MAANI_UNIT,
+  RH_BADI_UNIT,
 ];
 
-test('Batch-1 curriculum catalog (14 data-module units + AL_FAIL = 15 units) has 112 valid micro-skills & canonical ordering', () => {
-  assert.equal(FOURTEEN_CATALOG_UNITS.length, 14);
+test('Full 27-unit curriculum catalog (26 data-module units + AL_FAIL = 27 units) has 208 valid micro-skills & canonical ordering across GR, SP, MO, RH', () => {
+  assert.equal(TWENTY_SIX_CATALOG_UNITS.length, 26);
 
   const unitCodes = new Set<string>(['GR-UNIT-FAIL']);
   const skillCodes = new Set<string>();
   let totalMicroSkills = 0;
   let totalQuestions = 0;
 
-  for (const unit of FOURTEEN_CATALOG_UNITS) {
+  for (const unit of TWENTY_SIX_CATALOG_UNITS) {
     assert.ok(!unitCodes.has(unit.unitCode), `Duplicate unitCode: ${unit.unitCode}`);
     unitCodes.add(unit.unitCode);
     assert.ok(
-      ['GR', 'SP', 'MO'].includes(unit.subjectCode),
+      ['GR', 'SP', 'MO', 'RH'].includes(unit.subjectCode),
       `Unexpected subjectCode: ${unit.subjectCode}`
     );
     assert.equal(
@@ -143,21 +175,33 @@ test('Batch-1 curriculum catalog (14 data-module units + AL_FAIL = 15 units) has
   assert.equal(MAJRUR_UNIT.sortOrder, 8);
   assert.equal(MUDARI_UNIT.sortOrder, 9);
   assert.equal(NAIB_FAIL_UNIT.sortOrder, 10);
+  assert.equal(MAFAEL_UNIT.sortOrder, 11);
   assert.equal(NAAT_HAL_UNIT.sortOrder, 12);
+  assert.equal(TAWABI_UNIT.sortOrder, 13);
+  assert.equal(TAMYIZ_NIDA_UNIT.sortOrder, 14);
+  assert.equal(ASALIB_SARF_UNIT.sortOrder, 15);
   assert.equal(WASL_QATA_UNIT.sortOrder, 101);
   assert.equal(TAA_HAA_UNIT.sortOrder, 102);
   assert.equal(HAMZA_UNIT.sortOrder, 103);
+  assert.equal(ALIF_HAMZA_END_UNIT.sortOrder, 104);
+  assert.equal(TARQIM_HADHF_UNIT.sortOrder, 105);
   assert.equal(MIZAN_SARFI_UNIT.sortOrder, 201);
+  assert.equal(SAHIH_MUTAL_UNIT.sortOrder, 202);
+  assert.equal(MUSHTAQAT_UNIT.sortOrder, 203);
+  assert.equal(MASADIR_MUSHTAQ_ADV_UNIT.sortOrder, 204);
+  assert.equal(RH_BAYAN_UNIT.sortOrder, 301);
+  assert.equal(RH_MAANI_UNIT.sortOrder, 302);
+  assert.equal(RH_BADI_UNIT.sortOrder, 303);
 
-  assert.equal(totalMicroSkills, 112);
+  assert.equal(totalMicroSkills, 208);
   assert.ok(
-    totalQuestions >= 340,
-    `Expected >= 340 diagnostic questions across 14 units, got ${totalQuestions}`
+    totalQuestions >= 640,
+    `Expected >= 640 diagnostic questions across 26 units, got ${totalQuestions}`
   );
 });
 
-test('Interactive Visual Sentence Lab covers all 15 Batch-1 units with 50 valid exercises', () => {
-  assert.equal(SENTENCE_LAB_EXERCISES.length, 50);
+test('Interactive Visual Sentence Lab covers all 27 curriculum units with 86 valid exercises', () => {
+  assert.equal(SENTENCE_LAB_EXERCISES.length, 86);
 
   const expectedUnitCodes = new Set([
     'GR-UNIT-KALIMA',
@@ -170,11 +214,23 @@ test('Interactive Visual Sentence Lab covers all 15 Batch-1 units with 50 valid 
     'GR-UNIT-MAJRUR',
     'GR-UNIT-MUDARI',
     'GR-UNIT-NAIB',
+    'GR-UNIT-MAFAEL',
     'GR-UNIT-NAAT-HAL',
+    'GR-UNIT-TAWABI',
+    'GR-UNIT-TAMYIZ',
+    'GR-UNIT-ASALIB',
     'SP-UNIT-WASL',
     'SP-UNIT-TAA',
     'SP-UNIT-HAMZA',
+    'SP-UNIT-ALIF',
+    'SP-UNIT-TARQIM',
     'MO-UNIT-MIZAN',
+    'MO-UNIT-SAHIH',
+    'MO-UNIT-MUSHTAQ',
+    'MO-UNIT-MASADIR',
+    'RH-UNIT-BAYAN',
+    'RH-UNIT-MAANI',
+    'RH-UNIT-BADI',
   ]);
 
   const seenUnits = new Set<string>();
@@ -288,6 +344,26 @@ test('Strict Sequential Unit Gating enforces domain-scoped unlocking, diagnostic
       completedMicroSkillsCount: 0,
       totalMicroSkillsCount: 8,
     },
+    {
+      id: 30,
+      subjectCode: 'RH',
+      title: 'وحدة علم البيان',
+      sortOrder: 301,
+      publishStatus: 'published' as const,
+      examVerified: false,
+      completedMicroSkillsCount: 0,
+      totalMicroSkillsCount: 8,
+    },
+    {
+      id: 31,
+      subjectCode: 'RH',
+      title: 'وحدة علم المعاني',
+      sortOrder: 302,
+      publishStatus: 'published' as const,
+      examVerified: false,
+      completedMicroSkillsCount: 0,
+      totalMicroSkillsCount: 8,
+    },
   ];
 
   // 1. Student progression without diagnostic exemption
@@ -313,6 +389,12 @@ test('Strict Sequential Unit Gating enforces domain-scoped unlocking, diagnostic
   // MO: unit 1 unlocked independently of GR & SP!
   assert.equal(studentGated[5].isLocked, false);
   assert.equal(studentGated[5].sequenceIndexInSubject, 1);
+
+  // RH: unit 1 unlocked independently of GR, SP, MO; unit 2 locked until RH-1 mastered!
+  assert.equal(studentGated[6].isLocked, false);
+  assert.equal(studentGated[6].sequenceIndexInSubject, 1);
+  assert.equal(studentGated[7].isLocked, true);
+  assert.equal(studentGated[7].unlockRequirementUnitId, 30);
 
   // 2. Diagnostic placement exemption on unit 1 unlocks unit 2 for student
   const diagGated = applySequentialUnitGating(sampleUnits, {

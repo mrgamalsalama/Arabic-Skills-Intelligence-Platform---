@@ -92,6 +92,26 @@ const ROLE_STYLES: Record<
     text: 'text-indigo-700',
     labelAr: 'كلمة صرفية مستهدفة',
   },
+  complement: {
+    card: 'bg-amber-50 border-amber-500 text-amber-950',
+    text: 'text-amber-800',
+    labelAr: 'مكمّل منصوب',
+  },
+  follower: {
+    card: 'bg-indigo-50 border-indigo-500 text-indigo-950',
+    text: 'text-indigo-700',
+    labelAr: 'تابع',
+  },
+  tamyiz_nida: {
+    card: 'bg-rose-50 border-rose-400 text-rose-950',
+    text: 'text-rose-700',
+    labelAr: 'تمييز / منادى / مستثنى',
+  },
+  rhetoric_target: {
+    card: 'bg-purple-50 border-purple-500 text-purple-950',
+    text: 'text-purple-700',
+    labelAr: 'موضع بلاغي',
+  },
   other: {
     card: 'bg-slate-50 border-slate-300 text-slate-800',
     text: 'text-slate-500',
@@ -172,10 +192,20 @@ export function InteractiveSentenceLab({
   const isSpellingExercise = exercise
     ? exercise.labCategory === 'spelling_hamza' ||
       exercise.labCategory === 'spelling_taa' ||
-      exercise.labCategory === 'spelling_wasl'
+      exercise.labCategory === 'spelling_wasl' ||
+      exercise.labCategory === 'spelling_alif' ||
+      exercise.labCategory === 'spelling_tarqim'
     : false;
   const isMorphologyExercise = exercise
-    ? exercise.labCategory === 'morphology_mizan'
+    ? exercise.labCategory === 'morphology_mizan' ||
+      exercise.labCategory === 'morphology_verb_type' ||
+      exercise.labCategory === 'morphology_mushtaq' ||
+      exercise.labCategory === 'morphology_masadir'
+    : false;
+  const isRhetoricExercise = exercise
+    ? exercise.labCategory === 'rhetoric_bayan' ||
+      exercise.labCategory === 'rhetoric_maani' ||
+      exercise.labCategory === 'rhetoric_badi'
     : false;
 
   const handleSelectUnitFilter = (nextUnitCode: string) => {
@@ -247,9 +277,11 @@ export function InteractiveSentenceLab({
         if (!selectedMark) {
           setError(
             isSpellingExercise
-              ? 'اختر الرسم الإملائي الصحيح للكلمة المظلّلة أولًا.'
+              ? 'اختر الرسم الإملائي أو علامة الترقيم الصحيحة أولًا.'
               : isMorphologyExercise
               ? 'اختر الوزن أو التصنيف الصرفي الصحيح للكلمة المظلّلة أولًا.'
+              : isRhetoricExercise
+              ? 'اختر الصورة أو الأسلوب أو المحسّن البلاغي الصحيح أولًا.'
               : 'اختر العلامة الإعرابية المناسبة للكلمة المظلّلة أولًا.'
           );
           setSubmitting(false);
@@ -281,15 +313,15 @@ export function InteractiveSentenceLab({
       <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-xs font-medium text-[#0F5C5C] tabular-nums">
-            مختبر الإعراب والرسم والصرف البصري التفاعلي · يشمل {unitGroups.length} وحدة منهجية (
+            مختبر الإعراب والإملاء والصرف والبلاغة التفاعلي · يشمل {unitGroups.length} وحدة منهجية (
             {sentenceLab.totalExercises} تمرينًا)
           </p>
           <h2 className="font-display text-xl font-bold text-slate-900">
-            تفكيك الجملة العربية وضبط علاماتها الإعرابية والإملائية والصرفية مباشرةً
+            تفكيك الجملة العربية وضبط علاماتها الإعرابية والإملائية والصرفية والبلاغية مباشرةً
           </h2>
           <p className="text-sm text-slate-600">
-            اختر الوحدة التدريبية ثم لوّن الوظائف النحوية أو حدّد المواضع الإملائية والصرفية مباشرةً
-            داخل الجملة، وانتقل إلى ضبط العلامة أو الرسم أو الميزان الصرفي الدقيق.
+            اختر الوحدة التدريبية ثم لوّن الوظائف النحوية أو حدّد المواضع الإملائية والصرفية
+            والبلاغية مباشرةً داخل الجملة، وانتقل إلى ضبط العلامة أو الرسم أو اللون البلاغي الدقيق.
           </p>
         </div>
 
@@ -409,9 +441,11 @@ export function InteractiveSentenceLab({
                 }`}
               >
                 {isSpellingExercise
-                  ? '١. تحديد الكلمة الإملائية'
+                  ? '١. تحديد الموضع الإملائي'
                   : isMorphologyExercise
                   ? '١. تحديد الكلمة الصرفية'
+                  : isRhetoricExercise
+                  ? '١. تحديد الموضع البلاغي'
                   : '١. تفكيك وتلوين الجملة'}
               </button>
               <button
@@ -424,9 +458,11 @@ export function InteractiveSentenceLab({
                 }`}
               >
                 {isSpellingExercise
-                  ? '٢. اختيار الرسم الإملائي الصحيح'
+                  ? '٢. اختيار الرسم والترقيم الصحيح'
                   : isMorphologyExercise
                   ? '٢. اختيار الوزن والتصنيف الصرفي'
+                  : isRhetoricExercise
+                  ? '٢. تحديد اللون والأسلوب البلاغي'
                   : '٢. ضبط العلامة الإعرابية'}
               </button>
             </div>
@@ -443,8 +479,8 @@ export function InteractiveSentenceLab({
               {/* Contextual Role Brush Selector */}
               <div className="space-y-2">
                 <span className="text-xs font-medium text-slate-500 block">
-                  {isSpellingExercise || isMorphologyExercise
-                    ? 'انقر مباشرةً على الكلمة المستهدفة داخل الجملة لتمييزها:'
+                  {isSpellingExercise || isMorphologyExercise || isRhetoricExercise
+                    ? 'انقر مباشرةً على الكلمات المستهدفة داخل الجملة لتمييزها:'
                     : '١) اختر الوظيفة النحوية، ثم ٢) انقر على الكلمة داخل الجملة:'}
                 </span>
                 <div className="flex flex-wrap gap-2">
@@ -539,9 +575,11 @@ export function InteractiveSentenceLab({
                           {markMeta
                             ? `الاختيار: ${markMeta.labelAr}`
                             : isSpellingExercise
-                            ? 'اختر الرسم الإملائي الصحيح من الأسفل'
+                            ? 'اختر الرسم الإملائي أو الترقيم الصحيح من الأسفل'
                             : isMorphologyExercise
                             ? 'اختر التصنيف والوزن الصرفي من الأسفل'
+                            : isRhetoricExercise
+                            ? 'اختر الصورة أو الأسلوب البلاغي من الأسفل'
                             : 'اختر العلامة الإعرابية من الأسفل'}
                         </div>
                       )}
@@ -634,6 +672,8 @@ export function InteractiveSentenceLab({
                     ? 'تحقق من الرسم الإملائي'
                     : isMorphologyExercise
                     ? 'تحقق من التحليل الصرفي'
+                    : isRhetoricExercise
+                    ? 'تحقق من التحليل البلاغي'
                     : 'تحقق من الإعراب'}
                 </span>
               </button>
@@ -662,6 +702,8 @@ export function InteractiveSentenceLab({
                         ? 'أحسنت! تحديد ورسم إملائي دقيق ١٠٠٪'
                         : isMorphologyExercise
                         ? 'أحسنت! تحليل ووزن صرفي دقيق ١٠٠٪'
+                        : isRhetoricExercise
+                        ? 'أحسنت! تذوق وتحليل بلاغي دقيق ١٠٠٪'
                         : 'أحسنت! إعراب وتفكيك دقيق ١٠٠٪'
                       : `دقّتك ${feedback.evaluation.scoreAwarded}% — راجع القاعدة اللغوية أدناه`}
                   </span>
@@ -687,6 +729,8 @@ export function InteractiveSentenceLab({
                       ? 'الرسم الصحيح:'
                       : isMorphologyExercise
                       ? 'التصنيف الصرفي الصحيح:'
+                      : isRhetoricExercise
+                      ? 'التحليل البلاغي الصحيح:'
                       : 'الضبط الصحيح:'}{' '}
                     {feedback.evaluation.wordMarked} — {feedback.evaluation.grammaticalCaseAr}
                   </p>
