@@ -21,6 +21,8 @@
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
     "firebase": "^13.4.0",
     "firebase-admin": "^14.5.1",
     "lucide-react": "^0.546.0",

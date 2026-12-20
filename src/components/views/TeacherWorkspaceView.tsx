@@ -39,7 +39,8 @@ import { DifferentiatedGroupingPanel } from '../teacher/DifferentiatedGroupingPa
 import { ExamBlueprintBuilderPanel } from '../teacher/ExamBlueprintBuilderPanel.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
-type TeacherTab = 'overview' | 'differentiated' | 'exams' | 'assignments' | 'remediation';
+type TeacherTab = 'overview' | 'assignments' | 'intervention' | 'exams';
+type InterventionSubTab = 'differentiated' | 'plans';
 
 interface TeacherWorkspaceViewProps {
   onNavigate?: (section: NavSection) => void;
@@ -49,6 +50,8 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
   const { activeOrgId, activeRole } = useAuth();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>('overview');
+  const [interventionSubTab, setInterventionSubTab] =
+    useState<InterventionSubTab>('differentiated');
   const [selectedClassroomId, setSelectedClassroomId] = useState<number | null>(null);
 
   const [dashboard, setDashboard] = useState<TeacherDashboardDto | null>(null);
@@ -352,8 +355,19 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
         </div>
       ) : dashboard ? (
         <>
-          <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (dashboard.summary.studentsNeedingIntervention > 0 && hasClassrooms) {
+                  setInterventionSubTab('differentiated');
+                  setActiveTab('intervention');
+                } else {
+                  setActiveTab('overview');
+                }
+              }}
+              className="text-right bg-white border border-slate-200 hover:border-[#0F5C5C] rounded-xl p-4 transition-colors cursor-pointer"
+            >
               <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
                 <span>الطلاب والفصول المتابعة</span>
                 <Users className="w-4 h-4 text-[#0F5C5C]" />
@@ -367,9 +381,13 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                   {dashboard.summary.studentsNeedingIntervention}
                 </strong>
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab('overview')}
+              className="text-right bg-white border border-slate-200 hover:border-[#0F5C5C] rounded-xl p-4 transition-colors cursor-pointer"
+            >
               <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
                 <span>متوسط إتقان الفصل</span>
                 <Award className="w-4 h-4 text-[#15803D]" />
@@ -380,9 +398,13 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
               <div className="text-xs text-emerald-700 mt-0.5 tabular-nums">
                 مهارات متحققة مستقلة: {dashboard.summary.verifiedSkillsTotal}
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab('assignments')}
+              className="text-right bg-white border border-slate-200 hover:border-[#0F5C5C] rounded-xl p-4 transition-colors cursor-pointer"
+            >
               <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
                 <span>الواجبات النشطة والإنجاز</span>
                 <ClipboardList className="w-4 h-4 text-[#0369A1]" />
@@ -393,20 +415,27 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
                 نسبة تحقيق الهدف: {dashboard.summary.assignmentCompletionRate}%
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <button
+              type="button"
+              onClick={() => {
+                setInterventionSubTab('plans');
+                setActiveTab('intervention');
+              }}
+              className="text-right bg-white border border-slate-200 hover:border-[#0F5C5C] rounded-xl p-4 transition-colors cursor-pointer"
+            >
               <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>الخطط العلاجية النشطة</span>
+                <span>التدخل والخطط العلاجية</span>
                 <Compass className="w-4 h-4 text-[#B45309]" />
               </div>
               <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
                 {dashboard.summary.activeRemediationPlansCount}
               </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                رصد تلقائي وتدخلات المعلم
+              <div className="text-xs text-[#0F5C5C] mt-0.5 font-medium">
+                افتح التجميع العلاجي والخطط ←
               </div>
-            </div>
+            </button>
           </section>
 
           {/* Empty State if no classrooms exist yet */}
@@ -437,79 +466,64 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
 
           {hasClassrooms && (
             <>
-              {/* Segmented Workspace Tabs */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div
-                  role="tablist"
-                  aria-label="أقسام لوحة المعلم"
-                  className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl"
+              {/* 4 Balanced Workspace Tabs */}
+              <div
+                role="tablist"
+                aria-label="أقسام لوحة المعلم"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-2"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'overview'}
+                  onClick={() => setActiveTab('overview')}
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'overview'
+                      ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'overview'}
-                    onClick={() => setActiveTab('overview')}
-                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      activeTab === 'overview'
-                        ? 'bg-[#0F5C5C] text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    نظرة الفصول والطلاب ({dashboard.students.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'assignments'}
-                    onClick={() => setActiveTab('assignments')}
-                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      activeTab === 'assignments'
-                        ? 'bg-[#0F5C5C] text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    الواجبات المهارية ({assignments.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'remediation'}
-                    onClick={() => setActiveTab('remediation')}
-                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      activeTab === 'remediation'
-                        ? 'bg-[#0F5C5C] text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    الخطط العلاجية ({remediationPlans.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'differentiated'}
-                    onClick={() => setActiveTab('differentiated')}
-                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      activeTab === 'differentiated'
-                        ? 'bg-[#0F5C5C] text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    التجميع العلاجي الذكي
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'exams'}
-                    onClick={() => setActiveTab('exams')}
-                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      activeTab === 'exams'
-                        ? 'bg-[#0F5C5C] text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    مولّد الاختبارات والمواصفات
-                  </button>
-                </div>
+                  الفصول والطلاب ({dashboard.students.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'assignments'}
+                  onClick={() => setActiveTab('assignments')}
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'assignments'
+                      ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  الواجبات المهارية ({assignments.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'intervention'}
+                  onClick={() => setActiveTab('intervention')}
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'intervention'
+                      ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  التدخل والتجميع العلاجي ({remediationPlans.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'exams'}
+                  onClick={() => setActiveTab('exams')}
+                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'exams'
+                      ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  مولّد الاختبارات والمواصفات
+                </button>
               </div>
 
               {/* TAB 1: CLASSROOM MASTERY & STUDENT RADAR */}
@@ -956,9 +970,45 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                 </section>
               )}
 
-              {/* TAB 3: REMEDIATION PLANS MANAGEMENT */}
-              {activeTab === 'remediation' && (
-                <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              {/* TAB 3: UNIFIED INTERVENTION (SMART DIFFERENTIATED GROUPING + INDIVIDUAL PLANS) */}
+              {activeTab === 'intervention' && (
+                <div className="space-y-5">
+                  <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setInterventionSubTab('differentiated')}
+                      className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        interventionSubTab === 'differentiated'
+                          ? 'bg-[#0F5C5C] text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      التجميع العلاجي الذكي للمجموعات
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInterventionSubTab('plans')}
+                      className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                        interventionSubTab === 'plans'
+                          ? 'bg-[#0F5C5C] text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      الخطط العلاجية الفردية ({remediationPlans.length})
+                    </button>
+                  </div>
+
+                  {interventionSubTab === 'differentiated' ? (
+                    <DifferentiatedGroupingPanel
+                      organizationId={activeOrgId}
+                      classrooms={dashboard.classrooms}
+                      defaultClassroomId={selectedClassroomId}
+                      skillsCatalog={skillsCatalog}
+                      canDispatch={canManageRemediation}
+                      onDispatched={() => void loadWorkspaceData()}
+                    />
+                  ) : (
+                    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                   <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h2 className="font-display text-base font-semibold text-slate-900">
@@ -1141,22 +1191,12 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                       })}
                     </div>
                   )}
-                </section>
+                    </section>
+                  )}
+                </div>
               )}
 
-              {/* TAB 4: DIFFERENTIATED REMEDIATION GROUPING STUDIO */}
-              {activeTab === 'differentiated' && (
-                <DifferentiatedGroupingPanel
-                  organizationId={activeOrgId}
-                  classrooms={dashboard.classrooms}
-                  defaultClassroomId={selectedClassroomId}
-                  skillsCatalog={skillsCatalog}
-                  canDispatch={canManageRemediation}
-                  onDispatched={() => void loadWorkspaceData()}
-                />
-              )}
-
-              {/* TAB 5: TABLE-OF-SPECIFICATIONS EXAM BLUEPRINT BUILDER */}
+              {/* TAB 4: TABLE-OF-SPECIFICATIONS EXAM BLUEPRINT BUILDER */}
               {activeTab === 'exams' && (
                 <ExamBlueprintBuilderPanel
                   organizationId={activeOrgId}
@@ -1222,7 +1262,8 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
           onClose={() => setRemediationModalOpen(false)}
           onCreated={() => {
             setRemediationModalOpen(false);
-            setActiveTab('remediation');
+            setInterventionSubTab('plans');
+            setActiveTab('intervention');
             void loadWorkspaceData();
           }}
         />

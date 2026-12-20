@@ -281,6 +281,8 @@ export interface QuestionDraftPromptInput {
   skillTitle: string;
   skillDescription: string;
   subjectNameAr: string;
+  unitTitle?: string | null;
+  topicHint?: string | null;
   explanationContent?: string | null;
   questionType: AiDraftQuestionType;
   difficultyLevel: number;
@@ -311,9 +313,11 @@ export function buildQuestionDraftPrompt(input: QuestionDraftPromptInput): {
 
   const prompt = [
     `المجال: ${input.subjectNameAr}`,
+    input.unitTitle ? `الوحدة الدراسية: ${input.unitTitle}` : '',
     `المهارة: ${input.skillTitle} (${input.skillCode})`,
     `وصف المهارة: ${input.skillDescription}`,
     input.explanationContent ? `القاعدة المرجعية: ${input.explanationContent}` : '',
+    input.topicHint?.trim() ? `توجيه إضافي من المعلم/المشرف: ${input.topicHint.trim()}` : '',
     `نوع السؤال المطلوب: ${typeLabel} (${input.questionType})`,
     `مستوى الصعوبة: ${input.difficultyLevel} من 5`,
     `الفئة الصفية: الصفوف ${input.gradeBand}`,

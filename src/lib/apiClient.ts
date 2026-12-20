@@ -48,6 +48,7 @@ import type {
   PracticeDashboardDto,
   PracticeSessionStateDto,
   PracticeSubmitResultDto,
+  QtiImportResponseDto,
   QuestionDto,
   QuestionsSummaryDto,
   SkillDetailDto,
@@ -391,6 +392,7 @@ export const apiClient = {
 
   listQuestions: (filters?: {
     subject?: string;
+    unitId?: number;
     skillId?: number;
     type?: string;
     difficulty?: number;
@@ -402,6 +404,7 @@ export const apiClient = {
   }) => {
     const params = new URLSearchParams();
     if (filters?.subject && filters.subject !== 'all') params.set('subject', filters.subject);
+    if (filters?.unitId) params.set('unitId', String(filters.unitId));
     if (filters?.skillId) params.set('skillId', String(filters.skillId));
     if (filters?.type && filters.type !== 'all') params.set('type', filters.type);
     if (filters?.difficulty) params.set('difficulty', String(filters.difficulty));
@@ -418,6 +421,44 @@ export const apiClient = {
     return apiRequest<{ questions: QuestionDto[]; accessLevel: string }>(
       `/api/questions${qs ? `?${qs}` : ''}`
     );
+  },
+
+  importQtiQuestions: (input: {
+    zipBase64: string;
+    fileName?: string;
+    targetMode: 'skill' | 'unit';
+    skillId?: number | null;
+    unitId?: number | null;
+    distributionMode?: 'single_skill' | 'round_robin_unit';
+    difficultyLevel?: number;
+    gradeBand?: '1-3' | '4-6' | '7-9' | '10-12';
+    dryRun: boolean;
+    selectedIndexes?: number[];
+  }) =>
+    apiRequest<QtiImportResponseDto>('/api/questions/import-qti', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  downloadQtiSampleZip: async (params?: {
+    unitTitle?: string;
+    skillTitle?: string;
+  }): Promise<Blob> => {
+    const headers = await getAuthHeaders();
+    delete headers['Content-Type'];
+    const qs = new URLSearchParams();
+    if (params?.unitTitle) qs.set('unitTitle', params.unitTitle);
+    if (params?.skillTitle) qs.set('skillTitle', params.skillTitle);
+    const query = qs.toString();
+    const response = await fetch(`/api/questions/qti-sample${query ? `?${query}` : ''}`, {
+      method: 'GET',
+      headers,
+    });
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.error || 'تعذّر تحميل حزمة QTI v2.1 النموذجية.');
+    }
+    return response.blob();
   },
 
   getQuestionDetail: (questionId: number) =>
@@ -791,10 +832,13 @@ export const apiClient = {
 
   generateAiQuestionDraft: (input: {
     organizationId?: number | null;
-    skillId: number;
+    skillId?: number | null;
+    unitId?: number | null;
     questionType: 'mcq' | 'true_false' | 'fill_blank' | 'error_spotting';
     difficultyLevel: number;
     gradeBand: '1-3' | '4-6' | '7-9' | '10-12';
+    count?: number;
+    topicHint?: string | null;
   }) =>
     apiRequest<AiQuestionDraftResponseDto>('/api/ai/questions/generate-draft', {
       method: 'POST',

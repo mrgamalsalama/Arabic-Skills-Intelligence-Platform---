@@ -166,6 +166,9 @@ export interface SkillSummaryDto {
   subjectId: number;
   subjectCode: string;
   subjectNameAr: string;
+  unitId?: number | null;
+  unitOrder?: number | null;
+  microSkillTag?: string | null;
   skillCode: string;
   title: string;
   description: string;
@@ -230,6 +233,7 @@ export interface QuestionOptionDto {
 export interface QuestionDto {
   id: number;
   skillId: number;
+  unitId?: number | null;
   skillCode: string;
   skillTitle: string;
   subjectCode: string;
@@ -941,7 +945,36 @@ export interface AiTeacherSummaryResponseDto {
 
 export interface AiQuestionDraftResponseDto {
   question: QuestionDto;
+  questions?: QuestionDto[];
   modelName: string;
+}
+
+export interface QtiImportPreviewItemDto {
+  index: number;
+  sourceFile: string;
+  qtiIdentifier: string;
+  qtiTitle: string | null;
+  questionText: string;
+  questionType: string;
+  difficultyLevel: number;
+  gradeBand: string;
+  explanation: string;
+  optionsCount: number;
+  targetSkillId: number;
+  targetSkillCode: string;
+  targetSkillTitle: string;
+  warnings: string[];
+}
+
+export interface QtiImportResponseDto {
+  dryRun: boolean;
+  manifestTitle: string | null;
+  totalXmlFilesScanned: number;
+  importedCount: number;
+  items: QtiImportPreviewItemDto[];
+  createdQuestions?: QuestionDto[];
+  warnings: string[];
+  errors: Array<{ fileName: string; message: string }>;
 }
 
 

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  FileArchive,
   FileCheck2,
   Plus,
   Search,
@@ -21,7 +22,9 @@ import {
   type QuestionReviewStatus,
   type QuestionType,
 } from '../../shared/questions.ts';
+import type { SkillUnitDto } from '../../shared/skillUnits.ts';
 import type {
+  QtiImportResponseDto,
   QuestionDto,
   QuestionsSummaryDto,
   SkillSummaryDto,
@@ -29,22 +32,28 @@ import type {
 import { QuestionDetailDrawer } from '../questions/QuestionDetailDrawer.tsx';
 import { QuestionEditorModal } from '../questions/QuestionEditorModal.tsx';
 import { AiQuestionDraftModal } from '../questions/AiQuestionDraftModal.tsx';
+import { QtiImportModal } from '../questions/QtiImportModal.tsx';
 
 interface QuestionBankViewProps {
   initialSkillId?: number;
+  initialUnitId?: number;
 }
 
 type QueueTab = 'all' | 'pending_review' | 'approved_published' | 'needs_revision' | 'ai_generated';
 
-export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
-  const { activeOrgId, subjects, hasEffectiveActivePermission } = useAuth();
+export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBankViewProps) {
+  const { activeOrgId, activeRole, subjects, hasEffectiveActivePermission } = useAuth();
 
   const canManage = hasEffectiveActivePermission('platform:manage_central_content');
   const canReview = canManage || hasEffectiveActivePermission('academic:review_content');
+  const canAuthor = canReview || activeRole === 'teacher';
 
   // Queue & filters
   const [queueTab, setQueueTab] = useState<QueueTab>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
+  const [unitFilter, setUnitFilter] = useState<string>(
+    initialUnitId ? String(initialUnitId) : 'all'
+  );
   const [skillFilter, setSkillFilter] = useState<string>(
     initialSkillId ? String(initialSkillId) : 'all'
   );
@@ -55,32 +64,41 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
 
   // Data
   const [summary, setSummary] = useState<QuestionsSummaryDto | null>(null);
+  const [units, setUnits] = useState<SkillUnitDto[]>([]);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [questions, setQuestions] = useState<QuestionDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
 
-  // Drawer & Editor
+  // Drawer & Modals
   const [activeQuestion, setActiveQuestion] = useState<QuestionDto | null>(null);
   const [editorQuestion, setEditorQuestion] = useState<QuestionDto | null | undefined>(undefined);
   const [aiDraftModalOpen, setAiDraftModalOpen] = useState(false);
+  const [qtiImportModalOpen, setQtiImportModalOpen] = useState(false);
 
   useEffect(() => {
     setSkillFilter(initialSkillId ? String(initialSkillId) : 'all');
   }, [initialSkillId]);
 
+  useEffect(() => {
+    setUnitFilter(initialUnitId ? String(initialUnitId) : 'all');
+  }, [initialUnitId]);
+
   const loadMeta = useCallback(async () => {
     try {
-      const [sumRes, skillsRes] = await Promise.all([
+      const [sumRes, skillsRes, unitsRes] = await Promise.all([
         apiClient.getQuestionsSummary(),
         apiClient.listSkills(),
+        apiClient.listSkillUnits({ organizationId: activeOrgId }).catch(() => ({ units: [] })),
       ]);
       setSummary(sumRes.summary);
       setSkills(skillsRes.skills);
+      setUnits(unitsRes.units);
     } catch (err) {
       console.error('Failed to load question bank metadata:', err);
     }
-  }, []);
+  }, [activeOrgId]);
 
   const loadQuestions = useCallback(async () => {
     setLoading(true);
@@ -101,6 +119,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
 
       const res = await apiClient.listQuestions({
         subject: subjectFilter,
+        unitId: unitFilter === 'all' ? undefined : Number(unitFilter),
         skillId: skillFilter === 'all' ? undefined : Number(skillFilter),
         type: typeFilter,
         difficulty: difficultyFilter === 'all' ? undefined : Number(difficultyFilter),
@@ -120,6 +139,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
     canReview,
     queueTab,
     subjectFilter,
+    unitFilter,
     skillFilter,
     typeFilter,
     difficultyFilter,
@@ -138,9 +158,66 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
     return () => clearTimeout(timer);
   }, [loadQuestions]);
 
-  const handleQuestionMutated = (updated: QuestionDto) => {
-    setActiveQuestion(updated);
+  const filteredSkillOptions = useMemo(() => {
+    let list = skills;
+    if (subjectFilter !== 'all') {
+      list = list.filter((s) => s.subjectCode === subjectFilter);
+    }
+    if (unitFilter !== 'all') {
+      const uid = Number(unitFilter);
+      list = list.filter((s) => s.unitId === uid);
+    }
+    return list;
+  }, [skills, subjectFilter, unitFilter]);
+
+  const filteredUnitOptions = useMemo(() => {
+    if (subjectFilter === 'all') return units;
+    return units.filter((u) => u.subjectCode === subjectFilter);
+  }, [units, subjectFilter]);
+
+  const handleQuestionMutated = (updated: QuestionDto, notice?: string) => {
+    if (canReview) {
+      setActiveQuestion(updated);
+    }
     setEditorQuestion(undefined);
+    if (notice) {
+      setFeedbackNotice(notice);
+    } else if (!canReview) {
+      setFeedbackNotice(
+        `تم حفظ السؤال للمهارة «${updated.skillTitle}» وأُرسل تلقائيًا إلى قائمة المراجعة التربوية للمشرف الأكاديمي قبل النشر.`
+      );
+    }
+    void loadMeta();
+    void loadQuestions();
+  };
+
+  const handleAiGenerated = (createdList: QuestionDto[]) => {
+    setAiDraftModalOpen(false);
+    const first = createdList[0];
+    if (canReview) {
+      setQueueTab('pending_review');
+      if (first) setActiveQuestion(first);
+    }
+    setFeedbackNotice(
+      createdList.length === 1
+        ? `تم توليد مسودة سؤال بالذكاء الاصطناعي وحفظها بحالة «بانتظار المراجعة البشرية»${canReview ? ' ويمكنك اعتمادها الآن.' : ' لاعتماد المشرف الأكاديمي.'}`
+        : `تم توليد (${createdList.length}) مسودات أسئلة بالذكاء الاصطناعي وحفظها بحالة «بانتظار المراجعة البشرية».`
+    );
+    void loadMeta();
+    void loadQuestions();
+  };
+
+  const handleQtiImported = (res: QtiImportResponseDto) => {
+    setQtiImportModalOpen(false);
+    if (canReview) {
+      setQueueTab('pending_review');
+      if (res.createdQuestions && res.createdQuestions.length > 0) {
+        setActiveQuestion(res.createdQuestions[0]);
+      }
+    }
+    setFeedbackNotice(
+      `تم استيراد (${res.importedCount}) سؤالاً بنجاح من حزمة QTI v2.1 وحفظها كمسودات بانتظار المراجعة البشرية قبل النشر.`
+    );
     void loadMeta();
     void loadQuestions();
   };
@@ -148,6 +225,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
   const resetFilters = () => {
     setQueueTab('all');
     setSubjectFilter('all');
+    setUnitFilter('all');
     setSkillFilter('all');
     setTypeFilter('all');
     setDifficultyFilter('all');
@@ -158,46 +236,69 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
-            بنك الأسئلة المعياري · ١٠ أنماط أسئلة وتصحيح حتمي وتشخيص للأخطاء
+            بنك الأسئلة المعياري · ١٠ أنماط أسئلة وتأليف يدوي وذكي واستيراد QTI v2.1
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
             بنك الأسئلة والمراجعة التربوية
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
             {canReview
-              ? 'إدارة الأسئلة المرتبطة بخريطة المهارات، والتحقق من مفاتيح التصحيح والمشتِّتات، وتطبيق بوابة الاعتماد البشري الإلزامية قبل النشر.'
-              : 'استعراض الأسئلة المعتمدة والمنشورة في بنك المنصة وتجربة محرّك التصحيح التلقائي ومعايير التقييم.'}
+              ? 'إضافة ومراجعة الأسئلة للوحدات والمهارات يدويًا أو بالذكاء الاصطناعي أو عبر حزم QTI v2.1، مع بوابة الاعتماد البشري الإلزامية قبل النشر.'
+              : 'استعراض الأسئلة المعتمدة وإضافة أسئلة جديدة للوحدات والمهارات يدويًا أو بالذكاء الاصطناعي أو عبر QTI v2.1 لإرسالها للمراجعة التربوية.'}
           </p>
         </div>
 
-        {(canReview || canManage) && (
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {canReview && (
-              <button
-                type="button"
-                onClick={() => setAiDraftModalOpen(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>توليد مسودة بالذكاء الاصطناعي</span>
-              </button>
-            )}
-            {canManage && (
-              <button
-                type="button"
-                onClick={() => setEditorQuestion(null)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>إضافة سؤال جديد</span>
-              </button>
-            )}
+        {canAuthor && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setEditorQuestion(null)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة سؤال يدويًا</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAiDraftModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>توليد بالذكاء الاصطناعي</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setQtiImportModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileArchive className="w-4 h-4 text-[#0F5C5C]" />
+              <span>استيراد QTI v2.1 (.zip)</span>
+            </button>
           </div>
         )}
       </div>
+
+      {/* Confirmation Notice Banner */}
+      {feedbackNotice && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{feedbackNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackNotice(null)}
+            className="text-emerald-800 hover:underline font-medium shrink-0 cursor-pointer"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
 
       {/* Live Summary KPI Strip */}
       {summary && (
@@ -298,7 +399,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
 
       {/* Multi-Dimensional Filter Bar */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
+        <div className="relative flex-1 min-w-[210px]">
           <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
@@ -312,7 +413,11 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
         <select
           aria-label="تصفية حسب المجال"
           value={subjectFilter}
-          onChange={(e) => setSubjectFilter(e.target.value)}
+          onChange={(e) => {
+            setSubjectFilter(e.target.value);
+            setUnitFilter('all');
+            setSkillFilter('all');
+          }}
           className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
         >
           <option value="all">جميع المجالات (٨)</option>
@@ -323,15 +428,35 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
           ))}
         </select>
 
+        {filteredUnitOptions.length > 0 && (
+          <select
+            aria-label="تصفية حسب الوحدة الدراسية"
+            value={unitFilter}
+            onChange={(e) => {
+              setUnitFilter(e.target.value);
+              setSkillFilter('all');
+            }}
+            className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white max-w-[220px]"
+          >
+            <option value="all">جميع الوحدات ({filteredUnitOptions.length})</option>
+            {filteredUnitOptions.map((u) => (
+              <option key={u.id} value={String(u.id)}>
+                {u.title} ({u.subjectNameAr})
+              </option>
+            ))}
+          </select>
+        )}
+
         <select
           aria-label="تصفية حسب المهارة"
           value={skillFilter}
           onChange={(e) => setSkillFilter(e.target.value)}
-          className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white max-w-[230px]"
+          className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white max-w-[220px]"
         >
-          <option value="all">جميع المهارات</option>
-          {skills.map((sk) => (
+          <option value="all">جميع المهارات ({filteredSkillOptions.length})</option>
+          {filteredSkillOptions.map((sk) => (
             <option key={sk.id} value={String(sk.id)}>
+              {sk.microSkillTag ? `${sk.microSkillTag} · ` : ''}
               {sk.skillCode} — {sk.title}
             </option>
           ))}
@@ -491,7 +616,7 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
       {activeQuestion && (
         <QuestionDetailDrawer
           question={activeQuestion}
-          canEdit={canManage}
+          canEdit={canReview}
           canReview={canReview}
           onClose={() => setActiveQuestion(null)}
           onEdit={(q) => setEditorQuestion(q)}
@@ -499,14 +624,16 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
         />
       )}
 
-      {/* Question Authoring / Edit Modal */}
+      {/* Question Authoring / Edit Modal (Manual Entry) */}
       {editorQuestion !== undefined && (
         <QuestionEditorModal
+          units={units}
           skills={skills}
           existingQuestion={editorQuestion}
+          defaultUnitId={unitFilter !== 'all' ? Number(unitFilter) : undefined}
           defaultSkillId={skillFilter !== 'all' ? Number(skillFilter) : undefined}
           onClose={() => setEditorQuestion(undefined)}
-          onSaved={handleQuestionMutated}
+          onSaved={(saved) => handleQuestionMutated(saved)}
         />
       )}
 
@@ -514,14 +641,24 @@ export function QuestionBankView({ initialSkillId }: QuestionBankViewProps) {
       {aiDraftModalOpen && (
         <AiQuestionDraftModal
           organizationId={activeOrgId}
+          units={units}
           skills={skills}
+          defaultUnitId={unitFilter !== 'all' ? Number(unitFilter) : undefined}
           defaultSkillId={skillFilter !== 'all' ? Number(skillFilter) : undefined}
           onClose={() => setAiDraftModalOpen(false)}
-          onGenerated={(created) => {
-            setAiDraftModalOpen(false);
-            setQueueTab('pending_review');
-            handleQuestionMutated(created);
-          }}
+          onGenerated={handleAiGenerated}
+        />
+      )}
+
+      {/* IMS QTI v2.1 (.zip) Import Modal */}
+      {qtiImportModalOpen && (
+        <QtiImportModal
+          units={units}
+          skills={skills}
+          defaultUnitId={unitFilter !== 'all' ? Number(unitFilter) : undefined}
+          defaultSkillId={skillFilter !== 'all' ? Number(skillFilter) : undefined}
+          onClose={() => setQtiImportModalOpen(false)}
+          onImported={handleQtiImported}
         />
       )}
     </div>

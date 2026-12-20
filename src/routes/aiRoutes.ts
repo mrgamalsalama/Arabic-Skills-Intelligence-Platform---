@@ -9,7 +9,10 @@ import {
   listAiFeedbackHistory,
   rateAiFeedbackItem,
 } from '../repositories/aiTutorRepository.ts';
-import { getUserOrgMembership } from '../repositories/organizationsRepository.ts';
+import {
+  getUserOrgMembership,
+  listUserMemberships,
+} from '../repositories/organizationsRepository.ts';
 import {
   AI_DRAFT_QUESTION_TYPES,
   AI_FEEDBACK_TYPES,
@@ -39,12 +42,19 @@ const teacherSummarySchema = z.object({
   classroomId: z.number().int().positive(),
 });
 
-const generateDraftSchema = z.object({
-  skillId: z.number().int().positive(),
-  questionType: z.enum(AI_DRAFT_QUESTION_TYPES as unknown as [string, ...string[]]),
-  difficultyLevel: z.number().int().min(1).max(5),
-  gradeBand: z.enum(['1-3', '4-6', '7-9', '10-12']),
-});
+const generateDraftSchema = z
+  .object({
+    skillId: z.number().int().positive().optional().nullable(),
+    unitId: z.number().int().positive().optional().nullable(),
+    questionType: z.enum(AI_DRAFT_QUESTION_TYPES as unknown as [string, ...string[]]),
+    difficultyLevel: z.number().int().min(1).max(5),
+    gradeBand: z.enum(['1-3', '4-6', '7-9', '10-12']),
+    count: z.number().int().min(1).max(3).default(1),
+    topicHint: z.string().trim().max(300).optional().nullable(),
+  })
+  .refine((data) => Boolean(data.skillId) || Boolean(data.unitId), {
+    message: 'يرجى تحديد مهارة أو وحدة دراسية لتوليد الأسئلة.',
+  });
 
 const rateFeedbackSchema = z.object({
   organizationId: z.number().int().positive().nullable().optional(),
@@ -208,27 +218,46 @@ aiRouter.post(
             ? (membership.delegatedPermissionsJson as string[])
             : [];
         }
+      } else {
+        const allMemberships = (await listUserMemberships(user.id)).filter(
+          (m) => m.status === 'active'
+        );
+        const prioritized =
+          allMemberships.find(
+            (m) =>
+              m.role === 'academic_supervisor' ||
+              (m.delegatedPermissions ?? []).includes('academic:review_content')
+          ) ?? allMemberships.find((m) => m.role === 'teacher');
+        if (prioritized) {
+          effectiveRole = prioritized.role as UserRole;
+          effectiveDelegated = prioritized.delegatedPermissions ?? [];
+        }
       }
     }
 
     const canAuthorAiDraft =
       effectiveRole !== null &&
-      (hasEffectivePermission(effectiveRole, 'platform:manage_central_content', effectiveDelegated) ||
+      (effectiveRole === 'teacher' ||
+        effectiveRole === 'academic_supervisor' ||
+        hasEffectivePermission(effectiveRole, 'platform:manage_central_content', effectiveDelegated) ||
         hasEffectivePermission(effectiveRole, 'academic:review_content', effectiveDelegated));
 
     if (!canAuthorAiDraft || !effectiveRole) {
       return res.status(403).json({
         error:
-          'توليد مسودات الأسئلة بالذكاء الاصطناعي متاح فقط لمالك المنصة والمشرف الأكاديمي أو مَن فُوّض بصلاحية مراجعة بنك الأسئلة.',
+          'توليد مسودات الأسئلة بالذكاء الاصطناعي متاح للمعلمين والمشرفين الأكاديميين ومدير المنصة فقط.',
       });
     }
 
     try {
       const result = await generateAiQuestionDraft({
-        skillId: parsed.data.skillId,
+        skillId: parsed.data.skillId ?? null,
+        unitId: parsed.data.unitId ?? null,
         questionType: parsed.data.questionType as AiDraftQuestionType,
         difficultyLevel: parsed.data.difficultyLevel,
         gradeBand: parsed.data.gradeBand,
+        count: parsed.data.count,
+        topicHint: parsed.data.topicHint ?? null,
         actorUserId: user.id,
         actorRole: effectiveRole,
         ipAddress: extractClientIp(req),
@@ -236,7 +265,7 @@ aiRouter.post(
       return res.status(201).json(result);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : '';
-      if (msg.includes('غير موجودة')) {
+      if (msg.includes('غير موجودة') || msg.includes('لا تحتوي على مهارات')) {
         return res.status(404).json({ error: msg });
       }
       console.error('AI question draft generation error:', error);

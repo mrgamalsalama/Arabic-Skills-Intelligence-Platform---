@@ -6,6 +6,7 @@ import {
   organizations,
   questions,
   skills,
+  skillUnits,
   students,
   subjects,
   users,
@@ -13,6 +14,7 @@ import {
 import { generateGeminiJson, generateGeminiText } from '../lib/geminiServer.ts';
 import {
   AI_QUESTION_DRAFT_JSON_SCHEMA,
+  AI_TUTOR_MODEL,
   buildQuestionDraftPrompt,
   buildStudentTutorPrompt,
   buildTeacherSummaryPrompt,
@@ -316,98 +318,162 @@ export async function generateTeacherClassroomAiSummary(input: {
 /**
  * Capability C: AI Question Draft Generator with Mandatory Human Review Gate
  * - Strictly saves as `aiGenerated: true`, `reviewStatus: 'pending_review'`, `publishStatus: 'draft'`
+ * - Supports targeting either a specific skillId OR a skill unit (distributing across its micro-skills)
  */
 export async function generateAiQuestionDraft(input: {
-  skillId: number;
+  skillId?: number | null;
+  unitId?: number | null;
   questionType: AiDraftQuestionType;
   difficultyLevel: number;
   gradeBand: '1-3' | '4-6' | '7-9' | '10-12';
+  count?: number;
+  topicHint?: string | null;
   actorUserId: number;
   actorRole: UserRole;
   ipAddress?: string | null;
 }): Promise<AiQuestionDraftResponseDto> {
-  const [skillRow] = await withDbRetry(() =>
-    db
-      .select({
-        skill: skills,
-        subjectNameAr: subjects.nameAr,
-      })
-      .from(skills)
-      .innerJoin(subjects, eq(skills.subjectId, subjects.id))
-      .where(eq(skills.id, input.skillId))
-      .limit(1)
-  );
+  const targetCount = Math.min(3, Math.max(1, Math.round(input.count ?? 1)));
 
-  if (!skillRow) {
-    throw new Error('المهارة المحددة لتوليد السؤال غير موجودة.');
+  let unitTitle: string | null = null;
+  let targetSkillRows: Array<{
+    skill: typeof skills.$inferSelect;
+    subjectNameAr: string;
+  }> = [];
+
+  if (input.skillId) {
+    const [skillRow] = await withDbRetry(() =>
+      db
+        .select({
+          skill: skills,
+          subjectNameAr: subjects.nameAr,
+        })
+        .from(skills)
+        .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+        .where(eq(skills.id, input.skillId!))
+        .limit(1)
+    );
+    if (!skillRow) {
+      throw new Error('المهارة المحددة لتوليد السؤال غير موجودة.');
+    }
+    targetSkillRows = [skillRow];
+  } else if (input.unitId) {
+    const unitSkills = await withDbRetry(() =>
+      db
+        .select({
+          skill: skills,
+          subjectNameAr: subjects.nameAr,
+        })
+        .from(skills)
+        .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+        .where(eq(skills.unitId, input.unitId!))
+        .orderBy(skills.unitOrder, skills.id)
+    );
+    if (unitSkills.length === 0) {
+      throw new Error('الوحدة المحددة لا تحتوي على مهارات مرتبطة لتوليد الأسئلة.');
+    }
+    const regularSkills = unitSkills.filter((r) => !r.skill.isUnitMasteryExam);
+    targetSkillRows = regularSkills.length > 0 ? regularSkills : unitSkills;
+    const [unitRow] = await withDbRetry(() =>
+      db
+        .select({ title: skillUnits.title })
+        .from(skillUnits)
+        .where(eq(skillUnits.id, input.unitId!))
+        .limit(1)
+    );
+    unitTitle = unitRow?.title ?? null;
+  } else {
+    throw new Error('يرجى تحديد مهارة أو وحدة دراسية لتوليد مسودة السؤال.');
   }
 
-  const { systemInstruction, prompt } = buildQuestionDraftPrompt({
-    skillCode: skillRow.skill.skillCode,
-    skillTitle: skillRow.skill.title,
-    skillDescription: skillRow.skill.description,
-    subjectNameAr: skillRow.subjectNameAr,
-    explanationContent: skillRow.skill.explanationContent,
-    questionType: input.questionType,
-    difficultyLevel: input.difficultyLevel,
-    gradeBand: input.gradeBand,
-  });
+  const createdQuestions = [];
+  let lastModelName: string = AI_TUTOR_MODEL;
 
-  const { data, modelName } = await generateGeminiJson<unknown>({
-    prompt,
-    systemInstruction,
-    schema: AI_QUESTION_DRAFT_JSON_SCHEMA as unknown as Record<string, unknown>,
-  });
+  for (let idx = 0; idx < targetCount; idx += 1) {
+    const skillRow = targetSkillRows[idx % targetSkillRows.length];
+    const variationHint =
+      targetCount > 1
+        ? [
+            input.topicHint?.trim() || '',
+            `هذا السؤال رقم ${idx + 1} من ${targetCount}؛ احرص على تنويع المثال والجملة عن الأسئلة الأخرى.`,
+          ]
+            .filter(Boolean)
+            .join(' ')
+        : input.topicHint?.trim() || null;
 
-  const normalized = validateAndNormalizeAiQuestionDraft(data, {
-    questionType: input.questionType,
-    difficultyLevel: input.difficultyLevel,
-    gradeBand: input.gradeBand,
-  });
-
-  const createdQuestion = await createQuestion({
-    skillId: input.skillId,
-    questionText: normalized.questionText,
-    questionType: normalized.questionType,
-    difficultyLevel: normalized.difficultyLevel,
-    answerKeyJson: normalized.answerKeyJson,
-    explanation: normalized.explanation,
-    rationaleCorrect: normalized.rationaleCorrect,
-    commonWrongReasons: normalized.commonWrongReasons,
-    expectedErrorType: normalized.expectedErrorType,
-    hints: normalized.hints,
-    expectedTimeSec: normalized.expectedTimeSec,
-    gradeBand: normalized.gradeBand,
-    rubricJson: null,
-    aiGenerated: true,
-    options: normalized.options,
-    actorUserId: input.actorUserId,
-    actorRole: input.actorRole,
-    ipAddress: input.ipAddress ?? null,
-  });
-
-  await db.insert(auditLogs).values({
-    organizationId: null,
-    actorUserId: input.actorUserId,
-    actorRole: input.actorRole,
-    action: 'ai.question_draft.generated',
-    resourceType: 'question',
-    resourceId: String(createdQuestion.id),
-    metadataJson: {
+    const { systemInstruction, prompt } = buildQuestionDraftPrompt({
       skillCode: skillRow.skill.skillCode,
+      skillTitle: skillRow.skill.title,
+      skillDescription: skillRow.skill.description,
+      subjectNameAr: skillRow.subjectNameAr,
+      unitTitle,
+      topicHint: variationHint,
+      explanationContent: skillRow.skill.explanationContent,
       questionType: input.questionType,
       difficultyLevel: input.difficultyLevel,
       gradeBand: input.gradeBand,
-      modelName,
-      reviewStatus: createdQuestion.reviewStatus,
-      publishStatus: createdQuestion.publishStatus,
-    },
-    ipAddress: input.ipAddress ?? null,
-  });
+    });
+
+    const { data, modelName } = await generateGeminiJson<unknown>({
+      prompt,
+      systemInstruction,
+      schema: AI_QUESTION_DRAFT_JSON_SCHEMA as unknown as Record<string, unknown>,
+    });
+    lastModelName = modelName;
+
+    const normalized = validateAndNormalizeAiQuestionDraft(data, {
+      questionType: input.questionType,
+      difficultyLevel: input.difficultyLevel,
+      gradeBand: input.gradeBand,
+    });
+
+    const createdQuestion = await createQuestion({
+      skillId: skillRow.skill.id,
+      questionText: normalized.questionText,
+      questionType: normalized.questionType,
+      difficultyLevel: normalized.difficultyLevel,
+      answerKeyJson: normalized.answerKeyJson,
+      explanation: normalized.explanation,
+      rationaleCorrect: normalized.rationaleCorrect,
+      commonWrongReasons: normalized.commonWrongReasons,
+      expectedErrorType: normalized.expectedErrorType,
+      hints: normalized.hints,
+      expectedTimeSec: normalized.expectedTimeSec,
+      gradeBand: normalized.gradeBand,
+      rubricJson: null,
+      aiGenerated: true,
+      options: normalized.options,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      ipAddress: input.ipAddress ?? null,
+    });
+
+    await db.insert(auditLogs).values({
+      organizationId: null,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'ai.question_draft.generated',
+      resourceType: 'question',
+      resourceId: String(createdQuestion.id),
+      metadataJson: {
+        skillCode: skillRow.skill.skillCode,
+        unitId: input.unitId ?? skillRow.skill.unitId ?? null,
+        questionType: input.questionType,
+        difficultyLevel: input.difficultyLevel,
+        gradeBand: input.gradeBand,
+        modelName,
+        reviewStatus: createdQuestion.reviewStatus,
+        publishStatus: createdQuestion.publishStatus,
+      },
+      ipAddress: input.ipAddress ?? null,
+    });
+
+    createdQuestions.push(createdQuestion);
+  }
 
   return {
-    question: createdQuestion,
-    modelName,
+    question: createdQuestions[0],
+    questions: createdQuestions,
+    modelName: lastModelName,
   };
 }
 

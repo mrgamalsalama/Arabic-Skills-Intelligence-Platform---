@@ -12,11 +12,14 @@ import {
   type GradeBand,
   type QuestionType,
 } from '../../shared/questions.ts';
+import type { SkillUnitDto } from '../../shared/skillUnits.ts';
 import type { QuestionDto, SkillSummaryDto } from '../../shared/types.ts';
 
 interface QuestionEditorModalProps {
+  units?: SkillUnitDto[];
   skills: SkillSummaryDto[];
   existingQuestion: QuestionDto | null;
+  defaultUnitId?: number;
   defaultSkillId?: number;
   onClose: () => void;
   onSaved: (question: QuestionDto) => void;
@@ -84,8 +87,10 @@ function buildInitialOptions(q: QuestionDto | null, type: QuestionType): OptionD
 }
 
 export function QuestionEditorModal({
+  units = [],
   skills,
   existingQuestion,
+  defaultUnitId,
   defaultSkillId,
   onClose,
   onSaved,
@@ -93,8 +98,25 @@ export function QuestionEditorModal({
   const isEditing = existingQuestion !== null;
   const initialType = (existingQuestion?.questionType as QuestionType) ?? 'mcq';
 
+  const initialUnitId =
+    existingQuestion?.unitId ??
+    defaultUnitId ??
+    (defaultSkillId ? skills.find((s) => s.id === defaultSkillId)?.unitId ?? 0 : 0);
+
+  const [selectedUnitId, setSelectedUnitId] = useState<number>(initialUnitId ?? 0);
+
+  const visibleSkills = useMemo(() => {
+    if (!selectedUnitId || isEditing) return skills;
+    const filtered = skills.filter((s) => s.unitId === selectedUnitId);
+    return filtered.length > 0 ? filtered : skills;
+  }, [skills, selectedUnitId, isEditing]);
+
   const [skillId, setSkillId] = useState<number>(
-    existingQuestion?.skillId ?? defaultSkillId ?? skills[0]?.id ?? 0
+    existingQuestion?.skillId ??
+      defaultSkillId ??
+      (initialUnitId
+        ? skills.find((s) => s.unitId === initialUnitId)?.id ?? skills[0]?.id ?? 0
+        : skills[0]?.id ?? 0)
   );
   const [questionType, setQuestionType] = useState<QuestionType>(initialType);
   const [questionText, setQuestionText] = useState(existingQuestion?.questionText ?? '');
@@ -474,6 +496,33 @@ export function QuestionEditorModal({
           )}
 
           {/* Core Classification Row */}
+          {!isEditing && units.length > 0 && (
+            <div>
+              <label className="block font-medium text-slate-700 mb-1.5">
+                الوحدة الدراسية (لتصفية مهارات الوحدة)
+              </label>
+              <select
+                value={selectedUnitId}
+                onChange={(e) => {
+                  const nextUnitId = Number(e.target.value);
+                  setSelectedUnitId(nextUnitId);
+                  if (nextUnitId > 0) {
+                    const firstInUnit = skills.find((s) => s.unitId === nextUnitId);
+                    if (firstInUnit) setSkillId(firstInUnit.id);
+                  }
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value={0}>جميع المهارات (عرض شامل بدون تقييد بوحدة)</option>
+                {units.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.subjectNameAr} — {u.title} ({u.totalMicroSkillsCount} مهارات)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
               <label className="block font-medium text-slate-700 mb-1.5">المهارة المرتبطة *</label>
@@ -484,8 +533,9 @@ export function QuestionEditorModal({
                 onChange={(e) => setSkillId(Number(e.target.value))}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-50"
               >
-                {skills.map((sk) => (
+                {visibleSkills.map((sk) => (
                   <option key={sk.id} value={sk.id}>
+                    {sk.microSkillTag ? `${sk.microSkillTag} · ` : ''}
                     {sk.skillCode} — {sk.title}
                   </option>
                 ))}

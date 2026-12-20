@@ -3,9 +3,12 @@ import {
   AlertTriangle,
   BookOpenCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   FileSpreadsheet,
   FileText,
+  Plus,
   Printer,
   RefreshCw,
   Send,
@@ -82,6 +85,7 @@ export function ExamBlueprintBuilderPanel({
   const [analysisPct, setAnalysisPct] = useState(30);
 
   // Preview, print, and digital assignment state
+  const [builderExpanded, setBuilderExpanded] = useState(true);
   const [activeTab, setActiveTab] = useState<ExamViewTab>('student_sheet');
   const [printMode, setPrintMode] = useState<PrintBundleMode>('full_pack');
   const [assignClassroomId, setAssignClassroomId] = useState<number>(
@@ -113,6 +117,7 @@ export function ExamBlueprintBuilderPanel({
       if (res.blueprints.length > 0 && !activeBlueprint) {
         const detail = await apiClient.getExamBlueprintDetail(organizationId, res.blueprints[0].id);
         setActiveBlueprint(detail.blueprint);
+        setBuilderExpanded(false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل وحدات وبنك الاختبارات.');
@@ -222,7 +227,8 @@ export function ExamBlueprintBuilderPanel({
         },
         ...prev.filter((b) => b.id !== res.blueprint.id),
       ]);
-      setActiveTab('specifications');
+      setActiveTab('student_sheet');
+      setBuilderExpanded(false);
       setSuccessMsg(
         `تم توليد «${res.blueprint.title}» وفق جدول المواصفات (${res.blueprint.totalQuestions} سؤالًا / ${res.blueprint.totalMarks} درجة).`
       );
@@ -240,6 +246,7 @@ export function ExamBlueprintBuilderPanel({
     try {
       const res = await apiClient.getExamBlueprintDetail(organizationId, blueprintId);
       setActiveBlueprint(res.blueprint);
+      setBuilderExpanded(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر فتح نموذج الاختبار.');
     } finally {
@@ -305,9 +312,13 @@ export function ExamBlueprintBuilderPanel({
 
   return (
     <div className="space-y-6">
-      {/* Configuration Studio */}
+      {/* Configuration Studio (Collapsible once an exam is ready so preview stays above the fold) */}
       <section className="no-print bg-white border border-slate-200 rounded-xl p-5 space-y-5">
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3 pb-4 border-b border-slate-100">
+        <div
+          className={`flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+            builderExpanded ? 'pb-4 border-b border-slate-100' : ''
+          }`}
+        >
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold text-[#0F5C5C]">
               <FileSpreadsheet className="w-4 h-4" />
@@ -316,18 +327,49 @@ export function ExamBlueprintBuilderPanel({
             <h2 className="font-display text-lg font-bold text-slate-900 mt-0.5">
               بناء اختبار متوازن للطباعة (A4 / PDF) والإسناد الإلكتروني
             </h2>
-            <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
-              اختر الوحدات المستهدفة من المسار الشامل، وحدّد أوزان المستويات المعرفية، ليجمع النظام
-              الاختبار مع نموذج الإجابة وجدول المواصفات تلقائيًا من الأسئلة المعتمدة.
-            </p>
+            {builderExpanded && (
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                اختر الوحدات المستهدفة من المسار الشامل، وحدّد أوزان المستويات المعرفية، ليجمع النظام
+                الاختبار مع نموذج الإجابة وجدول المواصفات تلقائيًا من الأسئلة المعتمدة.
+              </p>
+            )}
           </div>
-          <div className="text-xs text-slate-500 tabular-nums shrink-0">
-            الوحدات المختارة: <strong className="text-slate-900">{selectedUnitCodes.length}</strong>{' '}
-            · رصيد الأسئلة المتاح: <strong className="text-[#0F5C5C]">{totalPoolSelected}</strong>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {builderExpanded && (
+              <div className="text-xs text-slate-500 tabular-nums">
+                الوحدات المختارة: <strong className="text-slate-900">{selectedUnitCodes.length}</strong>{' '}
+                · رصيد الأسئلة: <strong className="text-[#0F5C5C]">{totalPoolSelected}</strong>
+              </div>
+            )}
+            {activeBlueprint && (
+              <button
+                type="button"
+                onClick={() => setBuilderExpanded((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  builderExpanded
+                    ? 'text-slate-700 bg-slate-50 border-slate-200 hover:bg-slate-100'
+                    : 'text-white bg-[#0F5C5C] border-[#0F5C5C] hover:bg-[#0B4747]'
+                }`}
+              >
+                {builderExpanded ? (
+                  <>
+                    <span>إخفاء نموذج الإعداد</span>
+                    <ChevronUp className="w-4 h-4" />
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4" />
+                    <span>إعداد اختبار جديد</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
         {/* Exam Metadata + Cognitive Distribution */}
+        {builderExpanded && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 space-y-3">
             <div>
@@ -556,6 +598,7 @@ export function ExamBlueprintBuilderPanel({
             </div>
           </div>
         </div>
+        )}
       </section>
 
       {error && (

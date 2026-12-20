@@ -20,6 +20,7 @@ interface TracksHubViewProps {
   initialTrack?: TrackType;
   onStartSkillPractice?: (skillId: number) => void;
   onOpenSkillsMap?: (subjectCode?: string) => void;
+  onOpenUnitQuestions?: (unitId: number) => void;
 }
 
 const VERIFICATION_LABEL_AR: Record<TrackSkillNodeDto['verificationStatus'], string> = {
@@ -42,6 +43,7 @@ export function TracksHubView({
   initialTrack,
   onStartSkillPractice,
   onOpenSkillsMap,
+  onOpenUnitQuestions,
 }: TracksHubViewProps) {
   const { activeOrgId, activeOrgName } = useAuth();
   const [workspace, setWorkspace] = useState<TracksWorkspaceDto | null>(null);
@@ -357,6 +359,7 @@ export function TracksHubView({
                   onStartSkillPractice ? (skillId) => onStartSkillPractice(skillId) : undefined
                 }
                 onOpenSkillsMap={onOpenSkillsMap}
+                onOpenUnitQuestions={onOpenUnitQuestions}
               />
 
               {/* Track-Specific View: 3-Tier Graded Grammar Ladder OR Cumulative Skill List */}

@@ -33,6 +33,7 @@ export interface QuestionOptionWriteInput {
 
 export interface ListQuestionsFilters {
   subjectCode?: string;
+  unitId?: number;
   skillId?: number;
   questionType?: string;
   difficultyLevel?: number;
@@ -92,6 +93,9 @@ export async function listQuestions(filters: ListQuestionsFilters): Promise<Ques
     if (filters.subjectCode && filters.subjectCode !== 'all') {
       conditions.push(eq(subjects.code, filters.subjectCode.toUpperCase()));
     }
+    if (filters.unitId !== undefined) {
+      conditions.push(eq(skills.unitId, filters.unitId));
+    }
     if (filters.skillId !== undefined) {
       conditions.push(eq(questions.skillId, filters.skillId));
     }
@@ -138,6 +142,7 @@ export async function listQuestions(filters: ListQuestionsFilters): Promise<Ques
     return rows.map(({ question, skill, subject, reviewerName }) => ({
       id: question.id,
       skillId: question.skillId,
+      unitId: skill.unitId ?? null,
       skillCode: skill.skillCode,
       skillTitle: skill.title,
       subjectCode: subject.code,
@@ -400,6 +405,127 @@ export async function createQuestion(input: CreateQuestionInput): Promise<Questi
       throw error;
     }
     throw new Error('تعذّر إنشاء السؤال الجديد.', { cause: error });
+  }
+}
+
+export interface BulkCreateQtiQuestionItem {
+  skillId: number;
+  questionText: string;
+  questionType: QuestionType;
+  difficultyLevel: number;
+  answerKeyJson: Record<string, unknown>;
+  explanation: string;
+  rationaleCorrect?: string | null;
+  commonWrongReasons: string[];
+  expectedErrorType?: ErrorType | null;
+  hints: string[];
+  expectedTimeSec: number;
+  gradeBand: GradeBand;
+  rubricJson?: Record<string, unknown> | null;
+  options: QuestionOptionWriteInput[];
+}
+
+export async function bulkCreateQtiQuestions(input: {
+  items: BulkCreateQtiQuestionItem[];
+  fileName: string;
+  targetMode: 'skill' | 'unit';
+  unitId: number | null;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<QuestionDto[]> {
+  if (input.items.length === 0) return [];
+
+  try {
+    const createdIds = await db.transaction(async (tx) => {
+      const ids: number[] = [];
+      const uniqueSkillIds = Array.from(new Set(input.items.map((item) => item.skillId)));
+
+      const existingSkills = await tx
+        .select({ id: skills.id })
+        .from(skills)
+        .where(inArray(skills.id, uniqueSkillIds));
+      const validSkillSet = new Set(existingSkills.map((s) => s.id));
+
+      for (const item of input.items) {
+        if (!validSkillSet.has(item.skillId)) {
+          throw new Error('إحدى المهارات المرتبطة بالاستيراد غير موجودة.');
+        }
+
+        const [inserted] = await tx
+          .insert(questions)
+          .values({
+            skillId: item.skillId,
+            organizationId: null,
+            questionText: item.questionText.trim(),
+            questionType: item.questionType,
+            difficultyLevel: item.difficultyLevel,
+            answerKeyJson: item.answerKeyJson,
+            explanation: item.explanation.trim(),
+            rationaleCorrect: item.rationaleCorrect?.trim() || null,
+            commonWrongReasonsJson: item.commonWrongReasons,
+            expectedErrorType: item.expectedErrorType ?? null,
+            hintsJson: item.hints,
+            expectedTimeSec: item.expectedTimeSec,
+            gradeBand: item.gradeBand,
+            rubricJson: item.rubricJson ?? null,
+            aiGenerated: false,
+            reviewStatus: 'pending_review',
+            reviewedByUserId: null,
+            publishStatus: 'draft',
+            version: 1,
+          })
+          .returning({ id: questions.id });
+
+        if (item.options.length > 0) {
+          await tx.insert(questionOptions).values(
+            item.options.map((opt, idx) => ({
+              questionId: inserted.id,
+              optionKey: opt.optionKey.trim(),
+              optionText: opt.optionText.trim(),
+              isCorrect: opt.isCorrect,
+              distractorErrorType: opt.isCorrect ? null : opt.distractorErrorType ?? null,
+              feedbackText: opt.feedbackText?.trim() || null,
+              sortOrder: opt.sortOrder ?? idx + 1,
+            }))
+          );
+        }
+
+        ids.push(inserted.id);
+      }
+
+      await tx.insert(auditLogs).values({
+        organizationId: null,
+        actorUserId: input.actorUserId,
+        actorRole: input.actorRole,
+        action: 'question.qti_imported',
+        resourceType: 'question',
+        resourceId: ids.length > 0 ? String(ids[0]) : null,
+        metadataJson: {
+          fileName: input.fileName,
+          importedCount: ids.length,
+          targetMode: input.targetMode,
+          unitId: input.unitId,
+          skillIds: uniqueSkillIds,
+        },
+        ipAddress: input.ipAddress ?? null,
+      });
+
+      return ids;
+    });
+
+    const createdQuestions: QuestionDto[] = [];
+    for (const id of createdIds) {
+      const dto = await getQuestionById(id, false);
+      if (dto) createdQuestions.push(dto);
+    }
+    return createdQuestions;
+  } catch (error) {
+    console.error('Failed to bulk import QTI questions:', error);
+    if (error instanceof Error && error.message.includes('المهارات المرتبطة')) {
+      throw error;
+    }
+    throw new Error('تعذّر حفظ أسئلة QTI المستوردة في بنك الأسئلة.', { cause: error });
   }
 }
 

@@ -13,7 +13,13 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/questions/import-qti') {
+      return next();
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   // Baseline security headers (iframe-safe)
   app.use((_req, res, next) => {

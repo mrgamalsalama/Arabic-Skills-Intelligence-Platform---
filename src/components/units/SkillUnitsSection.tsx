@@ -24,6 +24,7 @@ interface SkillUnitsSectionProps {
   trackTypeFilter?: string;
   onLaunchMicroSkill?: (skillId: number, sessionType: SessionType) => void;
   onOpenSkillsMap?: (subjectCode?: string) => void;
+  onOpenUnitQuestions?: (unitId: number) => void;
 }
 
 const STATUS_TEXT_CLASS: Record<SkillUnitMicroSkillDto['verificationStatus'], string> = {
@@ -42,6 +43,7 @@ export function SkillUnitsSection({
   trackTypeFilter,
   onLaunchMicroSkill,
   onOpenSkillsMap,
+  onOpenUnitQuestions,
 }: SkillUnitsSectionProps) {
   const { activeOrgId, subjects, hasEffectiveActivePermission } = useAuth();
   const [units, setUnits] = useState<SkillUnitDto[]>([]);
@@ -510,7 +512,17 @@ export function SkillUnitsSection({
                 <p className="text-sm text-slate-600">{activeUnit.subtitle}</p>
               </div>
 
-              <div className="flex items-center gap-5 shrink-0 md:text-left">
+              <div className="flex flex-wrap items-center gap-4 shrink-0 md:text-left">
+                {onOpenUnitQuestions && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenUnitQuestions(activeUnit.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F5C5C] bg-teal-50/70 hover:bg-teal-100 border border-teal-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة أسئلة للوحدة</span>
+                  </button>
+                )}
                 <div className="tabular-nums">
                   <div className="text-xs text-slate-500">الإتقان العام</div>
                   <div className="font-display text-2xl font-bold text-slate-900">

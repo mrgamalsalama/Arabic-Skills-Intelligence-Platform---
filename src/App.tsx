@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { AdminPortalScreen } from './components/auth/AdminPortalScreen.tsx';
 import { SignInScreen } from './components/auth/SignInScreen.tsx';
@@ -39,14 +39,37 @@ function PlatformWorkspace() {
   const [skillsSubjectFilter, setSkillsSubjectFilter] = useState<string>('all');
   const [selectedTrackParam, setSelectedTrackParam] = useState<TrackType | undefined>(undefined);
   const [questionsSkillFilter, setQuestionsSkillFilter] = useState<number | undefined>(undefined);
+  const [questionsUnitFilter, setQuestionsUnitFilter] = useState<number | undefined>(undefined);
   const [practiceSkillFilter, setPracticeSkillFilter] = useState<number | undefined>(undefined);
   const [manualOnboardingSignal, setManualOnboardingSignal] = useState(0);
+  const lastAutoRoutedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Role-smart landing: open the primary workspace directly for students, teachers, and parents
+  useEffect(() => {
+    if (!profile) {
+      lastAutoRoutedKeyRef.current = null;
+      return;
+    }
+    const routeKey = `${profile.id}:${activeRole}`;
+    if (lastAutoRoutedKeyRef.current === routeKey) return;
+    lastAutoRoutedKeyRef.current = routeKey;
+
+    if (activeRole === 'student') {
+      setActiveSection('practice');
+    } else if (activeRole === 'teacher') {
+      setActiveSection('teacher');
+    } else if (activeRole === 'parent') {
+      setActiveSection('parent');
+    } else {
+      setActiveSection('overview');
+    }
+  }, [profile, activeRole]);
 
   const navigateToPath = useCallback((nextPath: string) => {
     if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
@@ -167,6 +190,7 @@ function PlatformWorkspace() {
     }
     if (section === 'questions') {
       setQuestionsSkillFilter(undefined);
+      setQuestionsUnitFilter(undefined);
     }
     if (section === 'practice') {
       setPracticeSkillFilter(undefined);
@@ -176,7 +200,15 @@ function PlatformWorkspace() {
 
   const handleOpenSkillQuestions = (skillId: number) => {
     if (!canAccessQuestionBank) return;
+    setQuestionsUnitFilter(undefined);
     setQuestionsSkillFilter(skillId);
+    setActiveSection('questions');
+  };
+
+  const handleOpenUnitQuestions = (unitId: number) => {
+    if (!canAccessQuestionBank) return;
+    setQuestionsSkillFilter(undefined);
+    setQuestionsUnitFilter(unitId);
     setActiveSection('questions');
   };
 
@@ -218,6 +250,7 @@ function PlatformWorkspace() {
           onOpenSkillsMap={
             canAccessSkillsMap ? (subjectCode) => handleNavigate('skills', subjectCode) : undefined
           }
+          onOpenUnitQuestions={canAccessQuestionBank ? handleOpenUnitQuestions : undefined}
         />
       );
     }
@@ -231,7 +264,12 @@ function PlatformWorkspace() {
       );
     }
     if (activeSection === 'questions' && canAccessQuestionBank) {
-      return <QuestionBankView initialSkillId={questionsSkillFilter} />;
+      return (
+        <QuestionBankView
+          initialSkillId={questionsSkillFilter}
+          initialUnitId={questionsUnitFilter}
+        />
+      );
     }
     if (
       activeSection === 'organizations' &&

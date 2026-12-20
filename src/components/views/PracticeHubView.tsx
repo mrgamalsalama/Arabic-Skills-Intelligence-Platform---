@@ -3,6 +3,8 @@ import {
   Award,
   BookOpen,
   CalendarClock,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Compass,
   Layers,
@@ -35,6 +37,8 @@ import { SpacedRepetitionPanel } from '../competitive/SpacedRepetitionPanel.tsx'
 import { MasteryCertificatesPanel } from '../competitive/MasteryCertificatesPanel.tsx';
 import { WeeklyMasteryChallengePanel } from '../competitive/WeeklyMasteryChallengePanel.tsx';
 
+type PracticeMainTab = 'units' | 'sentence_lab' | 'review_diag' | 'achievements';
+
 interface PracticeHubViewProps {
   initialSkillId?: number;
 }
@@ -44,15 +48,19 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
 
   const [dashboard, setDashboard] = useState<PracticeDashboardDto | null>(null);
   const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
-  const [activeTab, setActiveTab] = useState<
-    'units' | 'diagnostic' | 'sentence_lab' | 'spaced_rep' | 'certificates' | 'weekly_challenge'
-  >('units');
+  const [activeTab, setActiveTab] = useState<PracticeMainTab>('units');
+  const [reviewSubTab, setReviewSubTab] = useState<'spaced_rep' | 'diagnostic'>('spaced_rep');
+  const [achievementSubTab, setAchievementSubTab] = useState<'weekly_challenge' | 'certificates'>(
+    'weekly_challenge'
+  );
+  const [showAllSkillsCatalog, setShowAllSkillsCatalog] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [startingSkillId, setStartingSkillId] = useState<number | null>(null);
   const [unitsRefreshKey, setUnitsRefreshKey] = useState(0);
 
-  // Filters
+  // Filters inside expandable full skills catalog
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
 
@@ -73,6 +81,9 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
     try {
       const overview = await apiClient.getMasterySuiteOverview(activeOrgId);
       setSuiteOverview(overview);
+      if (overview.spacedRepetition.dueNowCount === 0 && overview.diagnostics.length === 0) {
+        setReviewSubTab('diagnostic');
+      }
     } catch {
       // Non-blocking: core practice dashboard remains available
     }
@@ -153,72 +164,97 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
     return true;
   });
 
+  // Determine the single clearest #1 mission for the student right now
+  const urgentAssignment =
+    (dashboard?.studentAssignments ?? []).find(
+      (a) =>
+        a.assignmentStatus === 'active' &&
+        a.submissionStatus !== 'submitted' &&
+        a.submissionStatus !== 'reviewed'
+    ) ?? null;
+
+  const dueSpacedCount = suiteOverview?.spacedRepetition.dueNowCount ?? 0;
+
   return (
     <div className="space-y-6">
-      {/* Page Header */}
+      {/* Clean, Calm Page Header + 4 Primary Tabs */}
       <div className="pb-5 border-b border-slate-200 space-y-4">
-        <div>
-          <p className="text-xs font-medium text-[#0F5C5C] mb-1">
-            المحرّك التكيفي وقياس الإتقان المتحقق · اللغة العربية (١–١٢)
-          </p>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
-            مساحة التدريب التكيفي والإتقان
-          </h1>
-          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            تدرّب على الوحدات والمهارات المصغّرة، واكتشف فجواتك في ٥ دقائق، وفكّك الجمل بصريًا في
-            مختبر الإعراب، وحافظ على ثبات القواعد بالتكرار المتباعد والشهادات الموثّقة.
-          </p>
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-[#0F5C5C] mb-1">
+              مساحة التعلّم والتدريب الذكي · اللغة العربية
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
+              رحلتك في إتقان اللغة العربية
+            </h1>
+          </div>
+
+          {dashboard && (
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 tabular-nums">
+              <span>
+                مهارات متقنة:{' '}
+                <strong className="text-[#15803D]">{dashboard.summary.verifiedCount}</strong> /{' '}
+                {dashboard.summary.totalPublishedSkills}
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                الدقة: <strong className="text-slate-900">{dashboard.summary.overallAccuracy}%</strong>
+              </span>
+              {dueSpacedCount > 0 && (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReviewSubTab('spaced_rep');
+                      setActiveTab('review_diag');
+                    }}
+                    className="font-semibold text-[#B45309] hover:underline cursor-pointer"
+                  >
+                    {dueSpacedCount} مراجعة مستحقة اليوم
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Clean Segmented Sub-Navigation for Competitive Mastery Suite */}
+        {/* 4 Calm, Scannable Primary Tabs */}
         <nav
-          aria-label="أدوات التدريب والإتقان المتقدمة"
-          className="flex flex-wrap items-center gap-2 pt-1"
+          aria-label="أقسام مساحة الطالب"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1"
         >
           {[
             {
               id: 'units' as const,
-              label: 'الوحدات والتدريب',
+              label: 'مساري والوحدات',
               icon: BookOpen,
-              count: null as string | null,
-            },
-            {
-              id: 'diagnostic' as const,
-              label: 'التشخيص (٥ دقائق)',
-              icon: Compass,
-              count: suiteOverview?.diagnostics[0]
-                ? `${suiteOverview.diagnostics[0].overallScore}%`
-                : null,
+              meta: dashboard ? `${dashboard.summary.verifiedCount} متقنة` : null,
             },
             {
               id: 'sentence_lab' as const,
               label: 'مختبر الإعراب البصري',
               icon: Layers,
-              count: suiteOverview
+              meta: suiteOverview
                 ? `${suiteOverview.sentenceLab.roleSolvedCount}/${suiteOverview.sentenceLab.totalExercises}`
                 : null,
             },
             {
-              id: 'spaced_rep' as const,
-              label: 'المراجعة المتباعدة',
+              id: 'review_diag' as const,
+              label: 'التشخيص والمراجعة',
               icon: CalendarClock,
-              count: suiteOverview
-                ? suiteOverview.spacedRepetition.dueNowCount > 0
-                  ? `${suiteOverview.spacedRepetition.dueNowCount} مستحقة`
-                  : `${suiteOverview.spacedRepetition.reviews.length}`
-                : null,
+              meta:
+                dueSpacedCount > 0
+                  ? `${dueSpacedCount} مستحقة`
+                  : suiteOverview?.diagnostics[0]
+                  ? `التشخيص ${suiteOverview.diagnostics[0].overallScore}%`
+                  : '٥ دقائق',
             },
             {
-              id: 'certificates' as const,
-              label: 'الشهادات الموثّقة',
-              icon: Award,
-              count: suiteOverview ? `${suiteOverview.certificates.length}` : null,
-            },
-            {
-              id: 'weekly_challenge' as const,
-              label: 'سباق الإتقان الأسبوعي',
+              id: 'achievements' as const,
+              label: 'إنجازاتي وسباق الأسبوع',
               icon: Trophy,
-              count: null as string | null,
+              meta: suiteOverview ? `${suiteOverview.certificates.length} شهادة` : null,
             },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -228,21 +264,23 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors cursor-pointer ${
+                className={`flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
                     : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{tab.label}</span>
-                {tab.count && (
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                </span>
+                {tab.meta && (
                   <span
-                    className={`text-[11px] font-medium tabular-nums ${
+                    className={`text-[11px] font-medium tabular-nums shrink-0 ${
                       isActive ? 'text-teal-100' : 'text-slate-500'
                     }`}
                   >
-                    · {tab.count}
+                    {tab.meta}
                   </span>
                 )}
               </button>
@@ -260,18 +298,8 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
         </div>
       )}
 
-      {activeTab === 'diagnostic' && suiteOverview ? (
-        <DiagnosticPlacementPanel
-          organizationId={activeOrgId}
-          diagnostics={suiteOverview.diagnostics}
-          onRefreshOverview={() => {
-            void loadDashboard();
-          }}
-          onStartRecommendedSkill={(skillId, sessionType) => {
-            void handleStartSession(skillId, sessionType);
-          }}
-        />
-      ) : activeTab === 'sentence_lab' && suiteOverview ? (
+      {/* TAB 2: VISUAL SENTENCE LAB */}
+      {activeTab === 'sentence_lab' && suiteOverview ? (
         <InteractiveSentenceLab
           organizationId={activeOrgId}
           sentenceLab={suiteOverview.sentenceLab}
@@ -279,133 +307,213 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
             void loadSuiteOverview();
           }}
         />
-      ) : activeTab === 'spaced_rep' && suiteOverview ? (
-        <SpacedRepetitionPanel
-          organizationId={activeOrgId}
-          spacedRepetition={suiteOverview.spacedRepetition}
-          onRefreshOverview={() => {
-            void loadSuiteOverview();
-          }}
-        />
-      ) : activeTab === 'certificates' && suiteOverview ? (
-        <MasteryCertificatesPanel
-          organizationId={activeOrgId}
-          certificates={suiteOverview.certificates}
-          unitCertificates={suiteOverview.unitCertificates}
-          onRefreshOverview={() => {
-            void loadSuiteOverview();
-          }}
-        />
-      ) : activeTab === 'weekly_challenge' ? (
-        <WeeklyMasteryChallengePanel
-          organizationId={activeOrgId}
-          onNavigatePracticeTab={(tab) => setActiveTab(tab)}
-        />
-      ) : loading ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div
-              key={i}
-              className="h-28 bg-white border border-slate-200 rounded-xl p-5 animate-pulse"
+      ) : /* TAB 3: DIAGNOSTIC & SPACED REPETITION (Unified with clean 2-option toggle) */
+      activeTab === 'review_diag' && suiteOverview ? (
+        <div className="space-y-5">
+          <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setReviewSubTab('spaced_rep')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                reviewSubTab === 'spaced_rep'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>
+                المراجعة المتباعدة
+                {dueSpacedCount > 0 ? ` (${dueSpacedCount} مستحقة)` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReviewSubTab('diagnostic')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                reviewSubTab === 'diagnostic'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>التشخيص السريع (٥ دقائق)</span>
+            </button>
+          </div>
+
+          {reviewSubTab === 'spaced_rep' ? (
+            <SpacedRepetitionPanel
+              organizationId={activeOrgId}
+              spacedRepetition={suiteOverview.spacedRepetition}
+              onRefreshOverview={() => {
+                void loadSuiteOverview();
+              }}
             />
-          ))}
+          ) : (
+            <DiagnosticPlacementPanel
+              organizationId={activeOrgId}
+              diagnostics={suiteOverview.diagnostics}
+              onRefreshOverview={() => {
+                void loadDashboard();
+              }}
+              onStartRecommendedSkill={(skillId, sessionType) => {
+                void handleStartSession(skillId, sessionType);
+              }}
+            />
+          )}
+        </div>
+      ) : /* TAB 4: ACHIEVEMENTS & WEEKLY CHALLENGE (Unified with clean 2-option toggle) */
+      activeTab === 'achievements' ? (
+        <div className="space-y-5">
+          <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setAchievementSubTab('weekly_challenge')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                achievementSubTab === 'weekly_challenge'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              <span>سباق الإتقان الأسبوعي</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAchievementSubTab('certificates')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                achievementSubTab === 'certificates'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              <span>الشهادات الموثّقة ({suiteOverview?.certificates.length ?? 0})</span>
+            </button>
+          </div>
+
+          {achievementSubTab === 'weekly_challenge' ? (
+            <WeeklyMasteryChallengePanel
+              organizationId={activeOrgId}
+              onNavigatePracticeTab={(target) => {
+                if (target === 'spaced_rep') {
+                  setReviewSubTab('spaced_rep');
+                  setActiveTab('review_diag');
+                } else {
+                  setActiveTab(target);
+                }
+              }}
+            />
+          ) : suiteOverview ? (
+            <MasteryCertificatesPanel
+              organizationId={activeOrgId}
+              certificates={suiteOverview.certificates}
+              unitCertificates={suiteOverview.unitCertificates}
+              onRefreshOverview={() => {
+                void loadSuiteOverview();
+              }}
+            />
+          ) : null}
+        </div>
+      ) : loading ? (
+        <div className="space-y-4">
+          <div className="h-32 bg-white border border-slate-200 rounded-2xl p-6 animate-pulse" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div
+                key={i}
+                className="h-24 bg-white border border-slate-200 rounded-xl p-5 animate-pulse"
+              />
+            ))}
+          </div>
         </div>
       ) : dashboard ? (
         <>
-          {/* Live Mastery KPI Strip */}
-          <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>مهارات متقنة بتحقق مستقل</span>
-                <Award className="w-4 h-4 text-[#15803D]" />
+          {/* 1. TODAY'S #1 MISSION HERO (Unmistakable single primary focus at the top) */}
+          {urgentAssignment ? (
+            <section className="rounded-2xl border border-teal-200 bg-white p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1.5 max-w-2xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#0F5C5C]">
+                  <ClipboardList className="w-4 h-4" />
+                  <span>
+                    مهمّتك الأولى اليوم · واجب من المعلم {urgentAssignment.teacherName}
+                  </span>
+                </div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                  {urgentAssignment.title}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed tabular-nums">
+                  المهارة: {urgentAssignment.skillTitle} · هدف الإتقان:{' '}
+                  <strong>{urgentAssignment.targetMasteryScore}%</strong>
+                  {urgentAssignment.dueAt
+                    ? ` · الاستحقاق: ${new Date(urgentAssignment.dueAt).toLocaleDateString('ar-SA')}`
+                    : ''}
+                </p>
               </div>
-              <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {dashboard.summary.verifiedCount}
-                <span className="text-xs font-normal text-slate-400 mr-1">
-                  / {dashboard.summary.totalPublishedSkills}
+
+              <button
+                type="button"
+                disabled={startingSkillId !== null}
+                onClick={() => void handleStartSession(urgentAssignment.skillId, 'practice')}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Play className="w-4 h-4" />
+                <span>
+                  {startingSkillId === urgentAssignment.skillId
+                    ? 'جاري التجهيز...'
+                    : 'ابدأ الواجب الآن'}
                 </span>
+              </button>
+            </section>
+          ) : dueSpacedCount > 0 ? (
+            <section className="rounded-2xl border border-amber-200 bg-amber-50/60 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1.5 max-w-2xl">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#B45309]">
+                  <CalendarClock className="w-4 h-4" />
+                  <span>مهمّتك الأولى اليوم · تثبيت الذاكرة طويلة المدى</span>
+                </div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                  لديك {dueSpacedCount} مراجعة متباعدة مستحقة اليوم
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                  مراجعة سريعة لثلاث دقائق تحافظ على رسوخ القواعد التي أتقنتها وتمنحك نقاطًا فورية
+                  في سباق الإتقان الأسبوعي.
+                </p>
               </div>
-              <div className="text-xs text-emerald-700 mt-0.5">
-                إثبات مستقل بلا تلميحات
-              </div>
-            </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>مرشّحة لاختبار التحقق</span>
-                <ShieldCheck className="w-4 h-4 text-[#0F5C5C]" />
-              </div>
-              <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {dashboard.summary.candidateCount}
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                جاهزة لإثبات الإتقان رسميًا
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>إجمالي المحاولات والدقة</span>
-                <Target className="w-4 h-4 text-[#0369A1]" />
-              </div>
-              <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {dashboard.summary.overallAccuracy}%
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                من {dashboard.summary.totalAttempts} إجابة مسجلة
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>خطط التأسيس والعلاج</span>
-                <Compass className="w-4 h-4 text-[#B45309]" />
-              </div>
-              <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {dashboard.summary.activeRemediationCount}
-              </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                {dashboard.summary.activeRemediationCount > 0
-                  ? 'توجيه تأسيسي نشط لدعمك'
-                  : 'لا توجد فجوات متكررة حاليًا'}
-              </div>
-            </div>
-          </section>
-
-          {/* Interactive Skill Units & Micro-Skills (e.g., وحدة الفاعل ف-1 إلى ف-8) */}
-          <SkillUnitsSection
-            key={unitsRefreshKey}
-            onLaunchMicroSkill={(skillId, sessionType) => {
-              void handleStartSession(skillId, sessionType);
-            }}
-          />
-
-          {/* Hero: Recommended Next Adaptive Action */}
-          {dashboard.recommendedAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  setReviewSubTab('spaced_rep');
+                  setActiveTab('review_diag');
+                }}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#B45309] hover:bg-amber-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-4 h-4" />
+                <span>ابدأ المراجعة الآن</span>
+              </button>
+            </section>
+          ) : dashboard.recommendedAction ? (
             <section
-              className={`rounded-2xl border p-6 flex flex-col md:flex-row md:items-center justify-between gap-5 ${
+              className={`rounded-2xl border p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 ${
                 dashboard.recommendedAction.sessionType === 'verification'
                   ? 'bg-emerald-50/70 border-emerald-200'
                   : dashboard.recommendedAction.sessionType === 'remediation'
                   ? 'bg-amber-50/70 border-amber-200'
-                  : 'bg-white border-slate-200'
+                  : 'bg-white border-teal-200'
               }`}
             >
               <div className="space-y-1.5 max-w-2xl">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#0F5C5C]">
                   <Sparkles className="w-4 h-4" />
                   <span>
-                    التدريب الأنسب لك الآن ·{' '}
+                    مهمّتك الأنسب الآن ·{' '}
                     {SESSION_TYPE_LABELS[dashboard.recommendedAction.sessionType].labelAr}
                   </span>
                 </div>
-                <h2 className="font-display text-xl font-bold text-slate-900">
-                  <span className="font-mono text-[#0F5C5C] ml-2">
-                    {dashboard.recommendedAction.skillCode}
-                  </span>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
                   {dashboard.recommendedAction.skillTitle}
                 </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   {dashboard.recommendedAction.reasonAr}
                 </p>
               </div>
@@ -419,7 +527,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                     dashboard.recommendedAction!.sessionType
                   )
                 }
-                className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium text-white rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                   dashboard.recommendedAction.sessionType === 'verification'
                     ? 'bg-[#15803D] hover:bg-emerald-800'
                     : dashboard.recommendedAction.sessionType === 'remediation'
@@ -430,379 +538,379 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 <Play className="w-4 h-4" />
                 <span>
                   {startingSkillId === dashboard.recommendedAction.skillId
-                    ? 'جاري تجهيز الجلسة...'
+                    ? 'جاري التجهيز...'
                     : dashboard.recommendedAction.sessionType === 'verification'
-                    ? 'ابدأ اختبار التحقق المستقل'
+                    ? 'ابدأ اختبار التحقق'
                     : dashboard.recommendedAction.sessionType === 'remediation'
                     ? 'ابدأ الجلسة العلاجية'
-                    : 'ابدأ التدريب التكيفي الآن'}
+                    : 'ابدأ التدريب الآن'}
                 </span>
               </button>
             </section>
-          )}
+          ) : null}
 
-          {/* Active Remediation Plans (Encouraging, Non-Punitive Warm Amber) */}
-          {dashboard.remediationPlans.length > 0 && (
-            <section className="bg-white border border-amber-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-base font-semibold text-slate-900">
-                  خطط التأسيس والدعم العلاجي النشطة ({dashboard.remediationPlans.length})
-                </h2>
-                <span className="text-xs text-amber-800">
-                  تم رصدها تلقائيًا من تشخيص أنماط الأخطاء
-                </span>
-              </div>
+          {/* 2. COMPACT TEACHER ASSIGNMENTS & ACTIVE REMEDIATION (Only when present) */}
+          {((dashboard.studentAssignments && dashboard.studentAssignments.length > 0) ||
+            dashboard.remediationPlans.length > 0) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {dashboard.studentAssignments && dashboard.studentAssignments.length > 0 && (
+                <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-[#0F5C5C]" />
+                      <span>واجبات المعلم ({dashboard.studentAssignments.length})</span>
+                    </h2>
+                    <span className="text-[11px] text-slate-500">تتزامن تلقائيًا</span>
+                  </div>
 
-              <div className="divide-y divide-slate-100">
-                {dashboard.remediationPlans.map((plan) => (
-                  <div
-                    key={plan.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-1">
-                      <div className="font-semibold text-slate-900">
-                        <span className="font-mono text-[#0F5C5C] ml-1.5">{plan.skillCode}</span>
-                        {plan.skillTitle}
-                      </div>
-                      <div className="text-slate-600">
-                        نمط الخطأ المشخّص:{' '}
-                        <strong className="text-[#B45309]">
-                          {ERROR_TYPE_LABELS[plan.triggerErrorType as ErrorType] ??
-                            plan.triggerErrorType}
-                        </strong>
-                        {plan.prerequisiteSkillCode && (
-                          <span>
-                            {' '}
-                            · المهارة السابقة المقترحة: {plan.prerequisiteSkillCode} (
-                            {plan.prerequisiteSkillTitle})
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                  <div className="divide-y divide-slate-100">
+                    {dashboard.studentAssignments.slice(0, 4).map((a) => {
+                      const subMeta = SUBMISSION_STATUS_LABELS[a.submissionStatus];
+                      const isDone =
+                        a.submissionStatus === 'submitted' || a.submissionStatus === 'reviewed';
+                      const subTone = isDone
+                        ? 'text-[#15803D]'
+                        : a.isOverdue
+                        ? 'text-[#B45309]'
+                        : 'text-[#0369A1]';
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      {plan.prerequisiteSkillId && (
+                      return (
+                        <div
+                          key={a.assignmentId}
+                          className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{a.title}</div>
+                            <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                              {a.skillTitle} ·{' '}
+                              <span className={`font-semibold ${subTone}`}>
+                                {a.isOverdue ? 'متأخر' : subMeta.labelAr}
+                              </span>
+                              {a.achievedScore !== null ? ` · ${a.achievedScore}%` : ''}
+                            </div>
+                          </div>
+
+                          {a.assignmentStatus === 'active' && (
+                            <button
+                              type="button"
+                              disabled={startingSkillId !== null}
+                              onClick={() => void handleStartSession(a.skillId, 'practice')}
+                              className={`px-3 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                                isDone
+                                  ? 'text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100'
+                                  : 'text-white bg-[#0F5C5C] hover:bg-[#0B4747]'
+                              }`}
+                            >
+                              {isDone ? 'مراجعة' : 'ابدأ'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {dashboard.remediationPlans.length > 0 && (
+                <section className="bg-white border border-amber-200 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-[#B45309]" />
+                      <span>خطط الدعم والتأسيس ({dashboard.remediationPlans.length})</span>
+                    </h2>
+                    <span className="text-[11px] text-amber-800">لرفع الإتقان بهدوء</span>
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {dashboard.remediationPlans.slice(0, 4).map((plan) => (
+                      <div
+                        key={plan.id}
+                        className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {plan.skillTitle}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                            التركيز:{' '}
+                            <strong className="text-[#B45309]">
+                              {ERROR_TYPE_LABELS[plan.triggerErrorType as ErrorType] ??
+                                plan.triggerErrorType}
+                            </strong>
+                          </div>
+                        </div>
+
                         <button
                           type="button"
                           disabled={startingSkillId !== null}
-                          onClick={() =>
-                            void handleStartSession(plan.prerequisiteSkillId!, 'remediation')
-                          }
-                          className="px-3 py-1.5 font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg cursor-pointer"
+                          onClick={() => void handleStartSession(plan.skillId, 'remediation')}
+                          className="px-3 py-1.5 text-[11px] font-semibold text-white bg-[#B45309] hover:bg-amber-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                         >
-                          تأسيس المهارة السابقة
+                          جلسة علاجية
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={startingSkillId !== null}
-                        onClick={() => void handleStartSession(plan.skillId, 'remediation')}
-                        className="px-3 py-1.5 font-medium text-white bg-[#B45309] hover:bg-amber-800 rounded-lg cursor-pointer"
-                      >
-                        بدء جلسة علاجية
-                      </button>
-                    </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Classroom Skill Assignments from Teacher */}
-          {dashboard.studentAssignments && dashboard.studentAssignments.length > 0 && (
-            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <ClipboardList className="w-4 h-4 text-[#0F5C5C]" />
-                  <span>واجباتك المهارية من المعلم ({dashboard.studentAssignments.length})</span>
-                </h2>
-                <span className="text-xs text-slate-500">
-                  يُحتسب التقدّم تلقائيًا عند التدريب على المهارة
-                </span>
-              </div>
-
-              <div className="divide-y divide-slate-100">
-                {dashboard.studentAssignments.map((a) => {
-                  const subMeta = SUBMISSION_STATUS_LABELS[a.submissionStatus];
-                  const isDone =
-                    a.submissionStatus === 'submitted' || a.submissionStatus === 'reviewed';
-                  const subTone = isDone
-                    ? 'text-[#15803D]'
-                    : a.isOverdue
-                    ? 'text-[#B45309]'
-                    : 'text-[#0369A1]';
-
-                  return (
-                    <div
-                      key={a.assignmentId}
-                      className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-slate-500">
-                          <span className="font-mono font-semibold text-[#0F5C5C]">
-                            {a.skillCode}
-                          </span>
-                          <span>·</span>
-                          <span>{a.classroomName}</span>
-                          <span>·</span>
-                          <span>المعلم: {a.teacherName}</span>
-                          <span>·</span>
-                          <span className={`font-semibold ${subTone}`}>
-                            {a.isOverdue ? 'متأخر عن الموعد' : subMeta.labelAr}
-                          </span>
-                        </div>
-                        <div className="font-semibold text-sm text-slate-900">{a.title}</div>
-                        <div className="text-slate-600 tabular-nums">
-                          المهارة: {a.skillTitle} · الهدف: <strong>{a.targetMasteryScore}%</strong>
-                          {a.achievedScore !== null && ` · درجتك الحالية: ${a.achievedScore}%`}
-                          {a.dueAt &&
-                            ` · الاستحقاق: ${new Date(a.dueAt).toLocaleDateString('ar-SA')}`}
-                        </div>
-                        {a.instructions && (
-                          <p className="text-slate-500 leading-relaxed">{a.instructions}</p>
-                        )}
-                      </div>
-
-                      <div className="shrink-0">
-                        {a.assignmentStatus === 'active' && (
-                          <button
-                            type="button"
-                            disabled={startingSkillId !== null}
-                            onClick={() => void handleStartSession(a.skillId, 'practice')}
-                            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer disabled:opacity-50 ${
-                              isDone
-                                ? 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
-                                : 'text-white bg-[#0F5C5C] hover:bg-[#0B4747]'
-                            }`}
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            <span>{isDone ? 'مراجعة المهارة' : 'ابدأ واجب المهارة'}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* Domain & Mastery Status Filters */}
-          <section className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl overflow-x-auto max-w-full">
-              <button
-                type="button"
-                onClick={() => setSubjectFilter('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
-                  subjectFilter === 'all'
-                    ? 'bg-[#0F5C5C] text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                جميع المجالات
-              </button>
-              {subjects.map((sub) => (
-                <button
-                  key={sub.code}
-                  type="button"
-                  onClick={() => setSubjectFilter(sub.code)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
-                    subjectFilter === sub.code
-                      ? 'bg-[#0F5C5C] text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {sub.nameAr}
-                </button>
-              ))}
+                </section>
+              )}
             </div>
+          )}
 
-            <select
-              aria-label="تصفية حسب حالة الإتقان"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+          {/* 3. CORE CURRICULUM: INTERACTIVE 27-UNIT LADDER */}
+          <SkillUnitsSection
+            key={unitsRefreshKey}
+            onLaunchMicroSkill={(skillId, sessionType) => {
+              void handleStartSession(skillId, sessionType);
+            }}
+          />
+
+          {/* 4. COLLAPSIBLE FULL SKILLS INDEX & SESSION HISTORY (Keeps screen calm & uncluttered) */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAllSkillsCatalog((prev) => !prev)}
+              aria-expanded={showAllSkillsCatalog}
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-right hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              <option value="all">كل حالات الإتقان</option>
-              <option value="verified">متقنة بتحقق مستقل</option>
-              <option value="candidate">مرشّحة للتحقق</option>
-              <option value="in_progress">قيد التعلم</option>
-              <option value="foundation_needed">تحتاج تأسيسًا</option>
-              <option value="unverified">جديدة</option>
-            </select>
-          </section>
+              <div>
+                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                  الفهرس التفصيلي لجميع المهارات وسجل الجلسات
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  {dashboard.skills.length} مهارة متاحة للتصفية المباشرة ·{' '}
+                  {dashboard.recentSessions.length} جلسات أخيرة ·{' '}
+                  {dashboard.summary.candidateCount} جاهزة للتحقق
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C5C] shrink-0">
+                <span>{showAllSkillsCatalog ? 'إخفاء الفهرس' : 'استعراض الفهرس'}</span>
+                {showAllSkillsCatalog ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </span>
+            </button>
 
-          {/* Skills Mastery Grid */}
-          <section className="grid md:grid-cols-2 gap-4">
-            {filteredSkills.map((sk) => {
-              const stInfo = MASTERY_STATUS_LABELS[sk.verificationStatus];
-              const toneColor =
-                stInfo.tone === 'emerald'
-                  ? 'text-[#15803D]'
-                  : stInfo.tone === 'teal'
-                  ? 'text-[#0F5C5C]'
-                  : stInfo.tone === 'azure'
-                  ? 'text-[#0369A1]'
-                  : stInfo.tone === 'amber'
-                  ? 'text-[#B45309]'
-                  : 'text-slate-500';
-
-              const barColor =
-                stInfo.tone === 'emerald'
-                  ? 'bg-[#15803D]'
-                  : stInfo.tone === 'teal'
-                  ? 'bg-[#0F5C5C]'
-                  : stInfo.tone === 'amber'
-                  ? 'bg-[#B45309]'
-                  : 'bg-[#0369A1]';
-
-              const canStart = sk.publishedQuestionCount > 0;
-
-              return (
-                <div
-                  key={sk.skillId}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 text-slate-500">
-                        <span className="font-mono font-semibold text-[#0F5C5C] tabular-nums">
-                          {sk.skillCode}
-                        </span>
-                        <span>·</span>
-                        <span>{sk.subjectNameAr}</span>
-                        <span>·</span>
-                        <span className="tabular-nums">
-                          {sk.publishedQuestionCount} أسئلة
-                        </span>
-                      </div>
-                      <span className={`font-semibold ${toneColor}`}>{stInfo.shortAr}</span>
-                    </div>
-
-                    <div>
-                      <h3 className="font-display font-semibold text-base text-slate-900 leading-snug">
-                        {sk.title}
-                      </h3>
-                      <p className="text-xs text-slate-600 mt-1 line-clamp-2 leading-relaxed">
-                        {sk.description}
-                      </p>
-                    </div>
-
-                    {/* Mastery Progress Bar */}
-                    <div className="space-y-1 pt-1">
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                        <span>
-                          الإتقان: <strong className="text-slate-900">{sk.masteryScore}%</strong> ·
-                          الثقة: <strong className="text-slate-900">{sk.confidenceLevel}%</strong>
-                        </span>
-                        <span>المحاولات: {sk.attemptsCount}</span>
-                      </div>
-                      <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full transition-all ${barColor}`}
-                          style={{ width: `${sk.masteryScore}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            {showAllSkillsCatalog && (
+              <div className="p-5 border-t border-slate-200 space-y-6 bg-[#F8FAFC]/50">
+                {/* Domain & Mastery Status Filters */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 p-1 bg-white border border-slate-200 rounded-xl overflow-x-auto max-w-full">
                     <button
                       type="button"
-                      disabled={!canStart || startingSkillId !== null}
-                      onClick={() => void handleStartSession(sk.skillId, 'practice')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-40 rounded-lg cursor-pointer"
+                      onClick={() => setSubjectFilter('all')}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                        subjectFilter === 'all'
+                          ? 'bg-[#0F5C5C] text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      <span>
-                        {startingSkillId === sk.skillId
-                          ? 'جاري البدء...'
-                          : sk.attemptsCount > 0
-                          ? 'متابعة التدريب التكيفي'
-                          : 'بدء تدريب تكيفي'}
-                      </span>
+                      جميع المجالات
                     </button>
-
-                    {canStart && (
+                    {subjects.map((sub) => (
                       <button
+                        key={sub.code}
                         type="button"
-                        disabled={startingSkillId !== null}
-                        onClick={() => void handleStartSession(sk.skillId, 'verification')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border cursor-pointer disabled:opacity-40 ${
-                          sk.verificationStatus === 'candidate'
-                            ? 'text-white bg-[#15803D] border-[#15803D] hover:bg-emerald-800'
-                            : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                        onClick={() => setSubjectFilter(sub.code)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                          subjectFilter === sub.code
+                            ? 'bg-[#0F5C5C] text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
                         }`}
                       >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>اختبار التحقق المستقل</span>
+                        {sub.nameAr}
                       </button>
-                    )}
+                    ))}
                   </div>
-                </div>
-              );
-            })}
-          </section>
 
-          {/* Recent Practice Sessions History */}
-          {dashboard.recentSessions.length > 0 && (
-            <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                <h2 className="font-display text-sm font-semibold text-slate-900">
-                  سجل جلسات التدريب والتحقق الأخيرة
-                </h2>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  آخر {dashboard.recentSessions.length} جلسات
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-right">
-                  <thead className="bg-[#F7F9FA] text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-2.5 font-medium">المهارة</th>
-                      <th className="px-4 py-2.5 font-medium">نوع الجلسة</th>
-                      <th className="px-4 py-2.5 font-medium">النتيجة</th>
-                      <th className="px-4 py-2.5 font-medium">الحالة</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {dashboard.recentSessions.map((sess) => (
-                      <tr key={sess.id}>
-                        <td className="px-5 py-3">
-                          <span className="font-mono font-semibold text-[#0F5C5C] ml-1.5">
-                            {sess.skillCode}
-                          </span>
-                          <span className="text-slate-900 font-medium">{sess.skillTitle}</span>
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {SESSION_TYPE_LABELS[sess.sessionType]?.labelAr ?? sess.sessionType}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
-                          {sess.averageScore}% ({sess.correctCount}/{sess.answeredCount})
-                        </td>
-                        <td className="px-4 py-3">
-                          {sess.sessionType === 'verification' &&
-                          sess.verificationPassed !== undefined ? (
-                            <span
-                              className={`font-semibold ${
-                                sess.verificationPassed ? 'text-[#15803D]' : 'text-[#B45309]'
+                  <select
+                    aria-label="تصفية حسب حالة الإتقان"
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="all">كل حالات الإتقان</option>
+                    <option value="verified">متقنة بتحقق مستقل</option>
+                    <option value="candidate">مرشّحة للتحقق</option>
+                    <option value="in_progress">قيد التعلم</option>
+                    <option value="foundation_needed">تحتاج تأسيسًا</option>
+                    <option value="unverified">جديدة</option>
+                  </select>
+                </div>
+
+                {/* Skills Mastery Grid */}
+                <div className="grid md:grid-cols-2 gap-4">
+                  {filteredSkills.map((sk) => {
+                    const stInfo = MASTERY_STATUS_LABELS[sk.verificationStatus];
+                    const toneColor =
+                      stInfo.tone === 'emerald'
+                        ? 'text-[#15803D]'
+                        : stInfo.tone === 'teal'
+                        ? 'text-[#0F5C5C]'
+                        : stInfo.tone === 'azure'
+                        ? 'text-[#0369A1]'
+                        : stInfo.tone === 'amber'
+                        ? 'text-[#B45309]'
+                        : 'text-slate-500';
+
+                    const barColor =
+                      stInfo.tone === 'emerald'
+                        ? 'bg-[#15803D]'
+                        : stInfo.tone === 'teal'
+                        ? 'bg-[#0F5C5C]'
+                        : stInfo.tone === 'amber'
+                        ? 'bg-[#B45309]'
+                        : 'bg-[#0369A1]';
+
+                    const canStart = sk.publishedQuestionCount > 0;
+
+                    return (
+                      <div
+                        key={sk.skillId}
+                        className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 text-slate-500">
+                              <span className="font-mono font-semibold text-[#0F5C5C] tabular-nums">
+                                {sk.skillCode}
+                              </span>
+                              <span>·</span>
+                              <span>{sk.subjectNameAr}</span>
+                              <span>·</span>
+                              <span className="tabular-nums">
+                                {sk.publishedQuestionCount} أسئلة
+                              </span>
+                            </div>
+                            <span className={`font-semibold ${toneColor}`}>{stInfo.shortAr}</span>
+                          </div>
+
+                          <h3 className="font-display font-semibold text-sm text-slate-900 leading-snug">
+                            {sk.title}
+                          </h3>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                              <span>
+                                الإتقان:{' '}
+                                <strong className="text-slate-900">{sk.masteryScore}%</strong>
+                              </span>
+                              <span>المحاولات: {sk.attemptsCount}</span>
+                            </div>
+                            <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${barColor}`}
+                                style={{ width: `${sk.masteryScore}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={!canStart || startingSkillId !== null}
+                            onClick={() => void handleStartSession(sk.skillId, 'practice')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-40 rounded-lg cursor-pointer"
+                          >
+                            <Target className="w-3.5 h-3.5" />
+                            <span>
+                              {startingSkillId === sk.skillId
+                                ? 'جاري البدء...'
+                                : sk.attemptsCount > 0
+                                ? 'متابعة التدريب'
+                                : 'بدء التدريب'}
+                            </span>
+                          </button>
+
+                          {canStart && (
+                            <button
+                              type="button"
+                              disabled={startingSkillId !== null}
+                              onClick={() => void handleStartSession(sk.skillId, 'verification')}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer disabled:opacity-40 ${
+                                sk.verificationStatus === 'candidate'
+                                  ? 'text-white bg-[#15803D] border-[#15803D] hover:bg-emerald-800'
+                                  : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
                               }`}
                             >
-                              {sess.verificationPassed ? 'اجتياز التحقق' : 'لم يُجتز بعد'}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">
-                              {sess.status === 'completed' ? 'مكتملة' : 'نشطة'}
-                            </span>
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>اختبار التحقق</span>
+                            </button>
                           )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Recent Practice Sessions History */}
+                {dashboard.recentSessions.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+                      <h3 className="font-display text-sm font-semibold text-slate-900">
+                        سجل جلسات التدريب والتحقق الأخيرة
+                      </h3>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        آخر {dashboard.recentSessions.length} جلسات
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-right">
+                        <thead className="bg-[#F7F9FA] text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-5 py-2.5 font-medium">المهارة</th>
+                            <th className="px-4 py-2.5 font-medium">نوع الجلسة</th>
+                            <th className="px-4 py-2.5 font-medium">النتيجة</th>
+                            <th className="px-4 py-2.5 font-medium">الحالة</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dashboard.recentSessions.map((sess) => (
+                            <tr key={sess.id}>
+                              <td className="px-5 py-2.5">
+                                <span className="font-mono font-semibold text-[#0F5C5C] ml-1.5">
+                                  {sess.skillCode}
+                                </span>
+                                <span className="text-slate-900 font-medium">
+                                  {sess.skillTitle}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 text-slate-600">
+                                {SESSION_TYPE_LABELS[sess.sessionType]?.labelAr ?? sess.sessionType}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono tabular-nums text-slate-900">
+                                {sess.averageScore}% ({sess.correctCount}/{sess.answeredCount})
+                              </td>
+                              <td className="px-4 py-2.5">
+                                {sess.sessionType === 'verification' &&
+                                sess.verificationPassed !== undefined ? (
+                                  <span
+                                    className={`font-semibold ${
+                                      sess.verificationPassed
+                                        ? 'text-[#15803D]'
+                                        : 'text-[#B45309]'
+                                    }`}
+                                  >
+                                    {sess.verificationPassed ? 'اجتياز التحقق' : 'لم يُجتز بعد'}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-600">
+                                    {sess.status === 'completed' ? 'مكتملة' : 'نشطة'}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
-            </section>
-          )}
+            )}
+          </section>
         </>
       ) : null}
     </div>

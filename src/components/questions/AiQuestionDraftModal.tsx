@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ShieldCheck, Sparkles, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CheckCircle2, Layers, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient.ts';
 import {
   AI_DRAFT_QUESTION_TYPES,
@@ -12,34 +12,56 @@ import {
   type GradeBand,
   type QuestionType,
 } from '../../shared/questions.ts';
+import type { SkillUnitDto } from '../../shared/skillUnits.ts';
 import type { QuestionDto, SkillSummaryDto } from '../../shared/types.ts';
 
 interface AiQuestionDraftModalProps {
   organizationId: number | null;
+  units: SkillUnitDto[];
   skills: SkillSummaryDto[];
+  defaultUnitId?: number;
   defaultSkillId?: number;
   onClose: () => void;
-  onGenerated: (question: QuestionDto) => void;
+  onGenerated: (questions: QuestionDto[]) => void;
 }
 
 export function AiQuestionDraftModal({
   organizationId,
+  units,
   skills,
+  defaultUnitId,
   defaultSkillId,
   onClose,
   onGenerated,
 }: AiQuestionDraftModalProps) {
+  const initialMode: 'unit' | 'skill' =
+    defaultUnitId && !defaultSkillId ? 'unit' : 'skill';
+
+  const [targetMode, setTargetMode] = useState<'unit' | 'skill'>(initialMode);
+  const [unitId, setUnitId] = useState<number>(defaultUnitId ?? units[0]?.id ?? 0);
+  const [unitMicroSkillId, setUnitMicroSkillId] = useState<number>(0); // 0 = distribute across unit
   const [skillId, setSkillId] = useState<number>(defaultSkillId ?? skills[0]?.id ?? 0);
   const [questionType, setQuestionType] = useState<AiDraftQuestionType>('mcq');
   const [difficultyLevel, setDifficultyLevel] = useState<number>(2);
   const [gradeBand, setGradeBand] = useState<GradeBand>('4-6');
+  const [count, setCount] = useState<number>(1);
+  const [topicHint, setTopicHint] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const selectedUnit = useMemo(
+    () => units.find((u) => u.id === unitId) ?? null,
+    [units, unitId]
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!skillId) {
+    if (targetMode === 'skill' && !skillId) {
       setError('يرجى اختيار المهارة أولاً.');
+      return;
+    }
+    if (targetMode === 'unit' && !unitId) {
+      setError('يرجى اختيار الوحدة الدراسية أولاً.');
       return;
     }
 
@@ -48,12 +70,22 @@ export function AiQuestionDraftModal({
     try {
       const res = await apiClient.generateAiQuestionDraft({
         organizationId,
-        skillId,
+        skillId:
+          targetMode === 'skill'
+            ? skillId
+            : unitMicroSkillId > 0
+            ? unitMicroSkillId
+            : null,
+        unitId: targetMode === 'unit' ? unitId : null,
         questionType,
         difficultyLevel,
         gradeBand,
+        count,
+        topicHint: topicHint.trim() || null,
       });
-      onGenerated(res.question);
+      const createdList =
+        res.questions && res.questions.length > 0 ? res.questions : [res.question];
+      onGenerated(createdList);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر توليد مسودة السؤال.');
     } finally {
@@ -62,13 +94,18 @@ export function AiQuestionDraftModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-draft-modal-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200">
           <div className="flex items-center gap-2 text-[#0F5C5C]">
             <Sparkles className="w-4 h-4" />
-            <h2 className="font-display text-base font-bold text-slate-900">
-              توليد مسودة سؤال بالذكاء الاصطناعي
+            <h2 id="ai-draft-modal-title" className="font-display text-base font-bold text-slate-900">
+              توليد أسئلة بالذكاء الاصطناعي
             </h2>
           </div>
           <button
@@ -81,34 +118,110 @@ export function AiQuestionDraftModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4">
           <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 text-xs text-teal-950 flex items-start gap-2">
             <ShieldCheck className="w-4 h-4 text-[#0F5C5C] shrink-0 mt-0.5" />
             <span>
-              تُحفظ المسودة المولّدة إلزاميًا بحالة <strong>بانتظار المراجعة البشرية</strong> كمسودة
-              غير منشورة، ولا تظهر لأي طالب إلا بعد مراجعتها واعتمادها يدويًا.
+              تُحفظ المسودات المولّدة إلزاميًا بحالة <strong>بانتظار المراجعة البشرية</strong> كمسودة
+              غير منشورة، ولا تظهر للطلاب إلا بعد اعتمادها من المشرف الأكاديمي.
             </span>
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="modal-draft-skill" className="block text-xs font-medium text-slate-700">
-              المهارة اللغوية
-            </label>
-            <select
-              id="modal-draft-skill"
-              value={skillId}
-              onChange={(e) => setSkillId(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-            >
-              {skills.map((sk) => (
-                <option key={sk.id} value={sk.id}>
-                  {sk.skillCode} — {sk.title} ({sk.subjectNameAr})
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Target mode toggle: Unit vs Skill */}
+          {units.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setTargetMode('unit')}
+                className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+                  targetMode === 'unit'
+                    ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>توليد لوحدة دراسية</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetMode('skill')}
+                className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+                  targetMode === 'skill'
+                    ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>توليد لمهارة محددة</span>
+              </button>
+            </div>
+          )}
 
-          <div className="grid sm:grid-cols-2 gap-3">
+          {targetMode === 'unit' && units.length > 0 ? (
+            <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="space-y-1.5">
+                <label htmlFor="modal-draft-unit" className="block text-xs font-medium text-slate-700">
+                  الوحدة الدراسية
+                </label>
+                <select
+                  id="modal-draft-unit"
+                  value={unitId}
+                  onChange={(e) => {
+                    setUnitId(Number(e.target.value));
+                    setUnitMicroSkillId(0);
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {units.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.subjectNameAr} — {u.title} ({u.totalMicroSkillsCount} مهارات)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedUnit && selectedUnit.microSkills.length > 0 && (
+                <div className="space-y-1.5">
+                  <label htmlFor="modal-draft-unit-skill" className="block text-xs font-medium text-slate-700">
+                    المهارة الفرعية داخل الوحدة
+                  </label>
+                  <select
+                    id="modal-draft-unit-skill"
+                    value={unitMicroSkillId}
+                    onChange={(e) => setUnitMicroSkillId(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value={0}>توزيع تلقائي على مهارات الوحدة</option>
+                    {selectedUnit.microSkills.map((ms) => (
+                      <option key={ms.skillId} value={ms.skillId}>
+                        {ms.microSkillTag} · {ms.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label htmlFor="modal-draft-skill" className="block text-xs font-medium text-slate-700">
+                المهارة اللغوية
+              </label>
+              <select
+                id="modal-draft-skill"
+                value={skillId}
+                onChange={(e) => setSkillId(Number(e.target.value))}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {skills.map((sk) => (
+                  <option key={sk.id} value={sk.id}>
+                    {sk.skillCode} — {sk.title} ({sk.subjectNameAr})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-3 gap-3">
             <div className="space-y-1.5">
               <label htmlFor="modal-draft-type" className="block text-xs font-medium text-slate-700">
                 نوع السؤال
@@ -117,7 +230,7 @@ export function AiQuestionDraftModal({
                 id="modal-draft-type"
                 value={questionType}
                 onChange={(e) => setQuestionType(e.target.value as AiDraftQuestionType)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
               >
                 {AI_DRAFT_QUESTION_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -135,13 +248,29 @@ export function AiQuestionDraftModal({
                 id="modal-draft-band"
                 value={gradeBand}
                 onChange={(e) => setGradeBand(e.target.value as GradeBand)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
               >
                 {GRADE_BANDS.map((gb) => (
                   <option key={gb} value={gb}>
                     {GRADE_BAND_LABELS[gb]}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="modal-draft-count" className="block text-xs font-medium text-slate-700">
+                عدد المسودات
+              </label>
+              <select
+                id="modal-draft-count"
+                value={count}
+                onChange={(e) => setCount(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value={1}>سؤال واحد (١)</option>
+                <option value={2}>سؤالان (٢)</option>
+                <option value={3}>ثلاثة أسئلة (٣)</option>
               </select>
             </div>
           </div>
@@ -161,6 +290,21 @@ export function AiQuestionDraftModal({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <label htmlFor="modal-draft-hint" className="block text-xs font-medium text-slate-700">
+              توجيه إضافي للذكاء الاصطناعي (اختياري)
+            </label>
+            <input
+              id="modal-draft-hint"
+              type="text"
+              maxLength={300}
+              value={topicHint}
+              onChange={(e) => setTopicHint(e.target.value)}
+              placeholder="مثال: استخدم أمثلة من البيئة المدرسية وركز على علامة رفع المثنى..."
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+            />
+          </div>
+
           {error && (
             <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950">
               {error}
@@ -177,11 +321,17 @@ export function AiQuestionDraftModal({
             </button>
             <button
               type="submit"
-              disabled={busy || !skillId}
+              disabled={busy || (targetMode === 'skill' ? !skillId : !unitId)}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-50 rounded-lg cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{busy ? 'جاري التوليد والتدقيق...' : 'توليد وحفظ كمسودة للمراجعة'}</span>
+              <span>
+                {busy
+                  ? 'جاري التوليد والتدقيق...'
+                  : count > 1
+                  ? `توليد (${count}) مسودات للمراجعة`
+                  : 'توليد وحفظ كمسودة للمراجعة'}
+              </span>
             </button>
           </div>
         </form>
