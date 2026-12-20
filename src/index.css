@@ -38,6 +38,10 @@
 }
 
 @media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
   body * {
     visibility: hidden;
   }
@@ -52,6 +56,29 @@
     width: 100%;
     max-width: 100%;
     box-shadow: none !important;
+  }
+  .print-sheet-target,
+  .print-sheet-target * {
+    visibility: visible;
+  }
+  .print-sheet-target {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100%;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .print-break-before {
+    page-break-before: always;
+    break-before: page;
+  }
+  .print-avoid-break {
+    page-break-inside: avoid;
+    break-inside: avoid;
   }
   .no-print {
     display: none !important;

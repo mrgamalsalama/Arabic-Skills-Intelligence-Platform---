@@ -788,6 +788,74 @@ export const sentenceLabAttempts = pgTable(
   ]
 );
 
+// 28. exam_blueprints (Table-of-Specifications Exam Generator Archive & Digital Assignment Link)
+export const examBlueprints = pgTable(
+  'exam_blueprints',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id').references(() => classrooms.id, {
+      onDelete: 'set null',
+    }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    title: text('title').notNull(),
+    gradeLabel: text('grade_label').notNull().default('عام'),
+    totalQuestions: integer('total_questions').notNull().default(15),
+    totalMarks: integer('total_marks').notNull().default(15),
+    unitCodesJson: jsonb('unit_codes_json').$type<string[]>().notNull().default([]),
+    cognitiveDistributionJson: jsonb('cognitive_distribution_json')
+      .$type<{ recallComprehensionPct: number; applicationPct: number; analysisPct: number }>()
+      .notNull(),
+    blueprintTableJson: jsonb('blueprint_table_json')
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
+    questionIdsJson: jsonb('question_ids_json').$type<number[]>().notNull().default([]),
+    assignedAssignmentId: integer('assigned_assignment_id').references(() => assignments.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_exam_blueprints_org').on(table.organizationId, table.createdAt),
+    index('idx_exam_blueprints_classroom').on(table.classroomId),
+  ]
+);
+
+// 29. intervention_batches (Teacher Differentiated Remediation Group Dispatch History)
+export const interventionBatches = pgTable(
+  'intervention_batches',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id')
+      .notNull()
+      .references(() => classrooms.id, { onDelete: 'cascade' }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    batchTitle: text('batch_title').notNull(),
+    groupsSummaryJson: jsonb('groups_summary_json')
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
+    remediationPlansCreated: integer('remediation_plans_created').notNull().default(0),
+    assignmentsCreated: integer('assignments_created').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_intervention_batches_org').on(table.organizationId, table.createdAt),
+    index('idx_intervention_batches_classroom').on(table.classroomId),
+  ]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

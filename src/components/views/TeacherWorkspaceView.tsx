@@ -35,9 +35,11 @@ import { AssignmentComposerModal } from '../teacher/AssignmentComposerModal.tsx'
 import { AssignmentDetailDrawer } from '../teacher/AssignmentDetailDrawer.tsx';
 import { RemediationModal } from '../teacher/RemediationModal.tsx';
 import { StudentDiagnosticDrawer } from '../teacher/StudentDiagnosticDrawer.tsx';
+import { DifferentiatedGroupingPanel } from '../teacher/DifferentiatedGroupingPanel.tsx';
+import { ExamBlueprintBuilderPanel } from '../teacher/ExamBlueprintBuilderPanel.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
-type TeacherTab = 'overview' | 'assignments' | 'remediation';
+type TeacherTab = 'overview' | 'differentiated' | 'exams' | 'assignments' | 'remediation';
 
 interface TeacherWorkspaceViewProps {
   onNavigate?: (section: NavSection) => void;
@@ -480,6 +482,32 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                     }`}
                   >
                     الخطط العلاجية ({remediationPlans.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'differentiated'}
+                    onClick={() => setActiveTab('differentiated')}
+                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === 'differentiated'
+                        ? 'bg-[#0F5C5C] text-white'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    التجميع العلاجي الذكي
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'exams'}
+                    onClick={() => setActiveTab('exams')}
+                    className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === 'exams'
+                        ? 'bg-[#0F5C5C] text-white'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    مولّد الاختبارات والمواصفات
                   </button>
                 </div>
               </div>
@@ -1114,6 +1142,29 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                     </div>
                   )}
                 </section>
+              )}
+
+              {/* TAB 4: DIFFERENTIATED REMEDIATION GROUPING STUDIO */}
+              {activeTab === 'differentiated' && (
+                <DifferentiatedGroupingPanel
+                  organizationId={activeOrgId}
+                  classrooms={dashboard.classrooms}
+                  defaultClassroomId={selectedClassroomId}
+                  skillsCatalog={skillsCatalog}
+                  canDispatch={canManageRemediation}
+                  onDispatched={() => void loadWorkspaceData()}
+                />
+              )}
+
+              {/* TAB 5: TABLE-OF-SPECIFICATIONS EXAM BLUEPRINT BUILDER */}
+              {activeTab === 'exams' && (
+                <ExamBlueprintBuilderPanel
+                  organizationId={activeOrgId}
+                  classrooms={dashboard.classrooms}
+                  defaultClassroomId={selectedClassroomId}
+                  canAssignDigitally={canMutateAssignments}
+                  onAssigned={() => void loadWorkspaceData()}
+                />
               )}
             </>
           )}

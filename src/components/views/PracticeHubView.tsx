@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  Trophy,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient, type MasterySuiteOverviewDto } from '../../lib/apiClient.ts';
@@ -32,6 +33,7 @@ import { DiagnosticPlacementPanel } from '../competitive/DiagnosticPlacementPane
 import { InteractiveSentenceLab } from '../competitive/InteractiveSentenceLab.tsx';
 import { SpacedRepetitionPanel } from '../competitive/SpacedRepetitionPanel.tsx';
 import { MasteryCertificatesPanel } from '../competitive/MasteryCertificatesPanel.tsx';
+import { WeeklyMasteryChallengePanel } from '../competitive/WeeklyMasteryChallengePanel.tsx';
 
 interface PracticeHubViewProps {
   initialSkillId?: number;
@@ -43,7 +45,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   const [dashboard, setDashboard] = useState<PracticeDashboardDto | null>(null);
   const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'units' | 'diagnostic' | 'sentence_lab' | 'spaced_rep' | 'certificates'
+    'units' | 'diagnostic' | 'sentence_lab' | 'spaced_rep' | 'certificates' | 'weekly_challenge'
   >('units');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -212,6 +214,12 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
               icon: Award,
               count: suiteOverview ? `${suiteOverview.certificates.length}` : null,
             },
+            {
+              id: 'weekly_challenge' as const,
+              label: 'سباق الإتقان الأسبوعي',
+              icon: Trophy,
+              count: null as string | null,
+            },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -287,6 +295,11 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
           onRefreshOverview={() => {
             void loadSuiteOverview();
           }}
+        />
+      ) : activeTab === 'weekly_challenge' ? (
+        <WeeklyMasteryChallengePanel
+          organizationId={activeOrgId}
+          onNavigatePracticeTab={(tab) => setActiveTab(tab)}
         />
       ) : loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

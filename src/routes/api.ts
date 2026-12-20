@@ -48,6 +48,7 @@ import {
 } from './adminSecurityRoutes.ts';
 import { unitsRouter } from './unitsRoutes.ts';
 import { competitiveRouter } from './competitiveRoutes.ts';
+import { growthAndExamsRouter } from './growthAndExamsRoutes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
@@ -71,6 +72,7 @@ apiRouter.use('/units', unitsRouter);
 apiRouter.use('/mastery-suite', competitiveRouter);
 apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
+apiRouter.use('/organizations/:orgId', growthAndExamsRouter);
 apiRouter.use(phase8Router);
 
 apiRouter.get('/health', (_req, res) => {

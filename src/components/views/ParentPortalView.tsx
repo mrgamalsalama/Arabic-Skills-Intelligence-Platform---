@@ -18,6 +18,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
 import { ROLE_METADATA } from '../../shared/rbac.ts';
 import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shared/types.ts';
+import { ParentWeeklyDigestCard } from '../parent/ParentWeeklyDigestCard.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
 interface ParentPortalViewProps {
@@ -218,6 +219,12 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                   آخر نشاط تدريبي: {formatDateAr(activeChild.lastActivityAt)}
                 </div>
               </div>
+
+              {/* Weekly Digest & 10-Minute Printable Home Support Plan */}
+              <ParentWeeklyDigestCard
+                organizationId={activeOrgId}
+                studentId={activeChild.studentId}
+              />
 
               {/* 4 Encouraging KPI Cards */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -18,6 +18,14 @@ import type {
 } from '../shared/bulkImport.ts';
 import type { SkillUnitDto } from '../shared/skillUnits.ts';
 import type {
+  BlueprintUnitRow,
+  CognitiveDistributionInput,
+  InterventionGroupType,
+  ParentWeeklyDigestDto,
+  SuggestedInterventionGroup,
+  WeeklyChallengeResult,
+} from '../shared/growthAndExams.ts';
+import type {
   AdminSecurityStatusDto,
   AiFeedbackItemDto,
   AiFeedbackListResponseDto,
@@ -1022,6 +1030,115 @@ export const apiClient = {
         organizationId: input.organizationId ?? undefined,
       }),
     }),
+
+  // ============================================================
+  // Pillars 4 & 5: Differentiated Grouping, Exam Blueprints,
+  // Weekly Mastery Challenge, and Parent 10-Minute Weekly Digest
+  // ============================================================
+  getDifferentiatedGroups: (orgId: number, classroomId: number) =>
+    apiRequest<DifferentiatedGroupingClientDto>(
+      `/api/organizations/${orgId}/teacher/differentiated-groups?classroomId=${classroomId}`
+    ),
+
+  dispatchDifferentiatedBatch: (
+    orgId: number,
+    input: {
+      classroomId: number;
+      batchTitle: string;
+      dueAt?: string | null;
+      createAssignments: boolean;
+      groups: Array<{
+        groupNameAr: string;
+        groupType: InterventionGroupType;
+        targetSkillId: number;
+        dominantErrorType: string;
+        instructionsAr: string;
+        targetMasteryScore: number;
+        studentIds: number[];
+      }>;
+    }
+  ) =>
+    apiRequest<{
+      batch: InterventionBatchHistoryClientDto;
+      remediationPlansCreated: number;
+      assignmentsCreated: number;
+    }>(`/api/organizations/${orgId}/teacher/differentiated-groups/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  listExamBlueprints: (orgId: number, classroomId?: number | null) => {
+    const qs = classroomId ? `?classroomId=${classroomId}` : '';
+    return apiRequest<{
+      units: ExamCatalogUnitOptionClientDto[];
+      blueprints: ExamBlueprintSummaryClientDto[];
+    }>(`/api/organizations/${orgId}/exams/blueprints${qs}`);
+  },
+
+  getExamBlueprintDetail: (orgId: number, blueprintId: number) =>
+    apiRequest<{ blueprint: ExamBlueprintDetailClientDto }>(
+      `/api/organizations/${orgId}/exams/blueprints/${blueprintId}`
+    ),
+
+  generateExamBlueprint: (
+    orgId: number,
+    input: {
+      title: string;
+      gradeLabel: string;
+      classroomId?: number | null;
+      unitCodes: string[];
+      totalQuestions: number;
+      marksPerQuestion: number;
+      cognitiveDistribution: CognitiveDistributionInput;
+    }
+  ) =>
+    apiRequest<{ blueprint: ExamBlueprintDetailClientDto }>(
+      `/api/organizations/${orgId}/exams/blueprints/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  swapExamBlueprintQuestion: (orgId: number, blueprintId: number, replaceQuestionId: number) =>
+    apiRequest<{ blueprint: ExamBlueprintDetailClientDto }>(
+      `/api/organizations/${orgId}/exams/blueprints/${blueprintId}/swap-question`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ replaceQuestionId }),
+      }
+    ),
+
+  assignExamBlueprintDigitally: (
+    orgId: number,
+    blueprintId: number,
+    input: { classroomId: number; dueAt?: string | null }
+  ) =>
+    apiRequest<{ assignmentId: number; blueprint: ExamBlueprintDetailClientDto }>(
+      `/api/organizations/${orgId}/exams/blueprints/${blueprintId}/assign`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  getWeeklyMasteryChallenge: (
+    orgId: number,
+    params?: { scope?: 'school' | 'classroom'; classroomId?: number | null }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.scope) qs.set('scope', params.scope);
+    if (params?.classroomId) qs.set('classroomId', String(params.classroomId));
+    const q = qs.toString();
+    return apiRequest<WeeklyChallengeApiClientDto>(
+      `/api/organizations/${orgId}/weekly-challenge${q ? `?${q}` : ''}`
+    );
+  },
+
+  getParentWeeklyDigest: (orgId: number, studentId: number) =>
+    apiRequest<ParentWeeklyDigestApiClientDto>(
+      `/api/organizations/${orgId}/parent/weekly-digest/${studentId}`
+    ),
 };
 
 export interface DiagnosticSkillResultClientDto {
@@ -1240,4 +1357,104 @@ export interface MasterySuiteOverviewDto {
     exercises: SentenceLabSafeExerciseClientDto[];
   };
 }
+
+// ============================================================
+// Pillars 4 & 5 Client DTOs
+// ============================================================
+
+export interface InterventionBatchHistoryClientDto {
+  id: number;
+  classroomId: number;
+  batchTitle: string;
+  groupsCount: number;
+  remediationPlansCreated: number;
+  assignmentsCreated: number;
+  createdAt: string;
+  groupsSummary: Array<{
+    groupNameAr: string;
+    groupType: string;
+    targetSkillTitle: string;
+    studentCount: number;
+  }>;
+}
+
+export interface DifferentiatedGroupingClientDto {
+  classroomId: number;
+  classroomName: string;
+  gradeLevel: number;
+  totalStudents: number;
+  groups: SuggestedInterventionGroup[];
+  recentBatches: InterventionBatchHistoryClientDto[];
+}
+
+export interface ExamCatalogUnitOptionClientDto {
+  unitCode: string;
+  title: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  sortOrder: number;
+  questionsCount: number;
+}
+
+export interface ExamBlueprintQuestionClientDto {
+  id: number;
+  orderIndex: number;
+  unitCode: string;
+  unitTitle: string;
+  subjectCode: string;
+  skillId: number;
+  skillTitle: string;
+  microSkillTag: string | null;
+  cognitiveLevel: string;
+  cognitiveBucket: 'recall_comprehension' | 'application' | 'analysis';
+  difficultyLevel: number;
+  questionType: string;
+  questionText: string;
+  options: Array<{
+    optionKey: string;
+    optionText: string;
+    isCorrect: boolean;
+  }>;
+  correctAnswerDisplayAr: string;
+  explanation: string;
+  marks: number;
+}
+
+export interface ExamBlueprintSummaryClientDto {
+  id: number;
+  title: string;
+  gradeLabel: string;
+  classroomId: number | null;
+  totalQuestions: number;
+  totalMarks: number;
+  unitCodes: string[];
+  cognitiveDistribution: CognitiveDistributionInput;
+  assignedAssignmentId: number | null;
+  createdAt: string;
+}
+
+export interface ExamBlueprintDetailClientDto extends ExamBlueprintSummaryClientDto {
+  organizationName: string;
+  blueprintRows: BlueprintUnitRow[];
+  questions: ExamBlueprintQuestionClientDto[];
+}
+
+export interface WeeklyChallengeApiClientDto {
+  organizationId: number;
+  organizationName: string;
+  scope: 'school' | 'classroom';
+  classroomId: number | null;
+  classroomName: string | null;
+  weekLabelAr: string;
+  challenge: WeeklyChallengeResult;
+}
+
+export interface ParentWeeklyDigestApiClientDto {
+  studentId: number;
+  studentName: string;
+  gradeLevel: number;
+  organizationName: string;
+  digest: ParentWeeklyDigestDto;
+}
+
 
