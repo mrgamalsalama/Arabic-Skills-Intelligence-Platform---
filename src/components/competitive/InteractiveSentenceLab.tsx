@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Eraser,
@@ -12,6 +12,10 @@ import {
   type MasterySuiteOverviewDto,
   type SentenceLabSubmitResponseDto,
 } from '../../lib/apiClient.ts';
+import type {
+  InflectionMarkCode,
+  SentenceGrammaticalRole,
+} from '../../shared/competitiveFeatures.ts';
 
 interface InteractiveSentenceLabProps {
   organizationId?: number | null;
@@ -19,11 +23,8 @@ interface InteractiveSentenceLabProps {
   onRefreshOverview: () => void;
 }
 
-type RoleKey = 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other';
-type MarkKey = 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
-
 const ROLE_STYLES: Record<
-  RoleKey,
+  SentenceGrammaticalRole,
   { card: string; text: string; labelAr: string }
 > = {
   verb: {
@@ -44,7 +45,52 @@ const ROLE_STYLES: Record<
   prep_phrase: {
     card: 'bg-violet-50 border-violet-400 text-violet-950',
     text: 'text-violet-700',
-    labelAr: 'جار ومجرور',
+    labelAr: 'جار ومجرور / إضافة',
+  },
+  nasikh: {
+    card: 'bg-rose-50 border-rose-400 text-rose-950',
+    text: 'text-rose-700',
+    labelAr: 'ناسخ',
+  },
+  mubtada: {
+    card: 'bg-teal-50 border-teal-500 text-teal-950',
+    text: 'text-teal-700',
+    labelAr: 'مبتدأ / اسم ناسخ',
+  },
+  khabar: {
+    card: 'bg-indigo-50 border-indigo-400 text-indigo-950',
+    text: 'text-indigo-700',
+    labelAr: 'خبر',
+  },
+  modifier: {
+    card: 'bg-orange-50 border-orange-400 text-orange-950',
+    text: 'text-orange-700',
+    labelAr: 'نعت / حال',
+  },
+  spelling_target: {
+    card: 'bg-emerald-50 border-emerald-500 text-emerald-950',
+    text: 'text-emerald-700',
+    labelAr: 'كلمة إملائية مستهدفة',
+  },
+  noun_word: {
+    card: 'bg-teal-50 border-teal-500 text-teal-950',
+    text: 'text-teal-700',
+    labelAr: 'اسم',
+  },
+  particle: {
+    card: 'bg-violet-50 border-violet-400 text-violet-950',
+    text: 'text-violet-700',
+    labelAr: 'حرف',
+  },
+  naib_fail: {
+    card: 'bg-emerald-50 border-emerald-500 text-emerald-950',
+    text: 'text-emerald-700',
+    labelAr: 'نائب فاعل',
+  },
+  morph_target: {
+    card: 'bg-indigo-50 border-indigo-500 text-indigo-950',
+    text: 'text-indigo-700',
+    labelAr: 'كلمة صرفية مستهدفة',
   },
   other: {
     card: 'bg-slate-50 border-slate-300 text-slate-800',
@@ -58,19 +104,103 @@ export function InteractiveSentenceLab({
   sentenceLab,
   onRefreshOverview,
 }: InteractiveSentenceLabProps) {
-  const [selectedExIdx, setSelectedExIdx] = useState(0);
+  const [unitFilter, setUnitFilter] = useState<string>('all');
+  const [selectedCode, setSelectedCode] = useState<string>(
+    sentenceLab.exercises[0]?.code ?? 'SLAB-01'
+  );
   const [labMode, setLabMode] = useState<'role_tagging' | 'inflection_marking'>('role_tagging');
-  const [activeBrush, setActiveBrush] = useState<RoleKey>('subject');
-  const [tokenRoles, setTokenRoles] = useState<Record<number, RoleKey>>({});
-  const [selectedMark, setSelectedMark] = useState<MarkKey | null>(null);
+  const [activeBrush, setActiveBrush] = useState<SentenceGrammaticalRole>('subject');
+  const [tokenRoles, setTokenRoles] = useState<Record<number, SentenceGrammaticalRole>>({});
+  const [selectedMark, setSelectedMark] = useState<InflectionMarkCode | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<SentenceLabSubmitResponseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const exercise = sentenceLab.exercises[selectedExIdx] ?? sentenceLab.exercises[0];
+  const unitGroups = useMemo(() => {
+    const map = new Map<
+      string,
+      { unitCode: string; unitTitleAr: string; total: number; solvedBoth: number }
+    >();
+    for (const ex of sentenceLab.exercises) {
+      const done = ex.roleTaggingSolved && ex.inflectionSolved ? 1 : 0;
+      const existing = map.get(ex.unitCode);
+      if (existing) {
+        existing.total += 1;
+        existing.solvedBoth += done;
+      } else {
+        map.set(ex.unitCode, {
+          unitCode: ex.unitCode,
+          unitTitleAr: ex.unitTitleAr,
+          total: 1,
+          solvedBoth: done,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [sentenceLab.exercises]);
 
-  const handleSelectExercise = (idx: number) => {
-    setSelectedExIdx(idx);
+  const filteredExercises = useMemo(() => {
+    if (unitFilter === 'all') return sentenceLab.exercises;
+    return sentenceLab.exercises.filter((ex) => ex.unitCode === unitFilter);
+  }, [sentenceLab.exercises, unitFilter]);
+
+  const selectedFilteredIdx = useMemo(() => {
+    const idx = filteredExercises.findIndex((ex) => ex.code === selectedCode);
+    return idx >= 0 ? idx : 0;
+  }, [filteredExercises, selectedCode]);
+
+  const exercise = filteredExercises[selectedFilteredIdx] ?? sentenceLab.exercises[0];
+
+  // Ensure activeBrush stays valid for the currently selected exercise
+  useEffect(() => {
+    if (!exercise) return;
+    if (!exercise.relevantRoles.includes(activeBrush)) {
+      setActiveBrush(exercise.relevantRoles[0] ?? 'subject');
+    }
+  }, [exercise, activeBrush]);
+
+  const visibleRolePalette = useMemo(() => {
+    if (!exercise) return sentenceLab.rolePalette;
+    return sentenceLab.rolePalette.filter((item) => exercise.relevantRoles.includes(item.role));
+  }, [sentenceLab.rolePalette, exercise]);
+
+  const visibleMarks = useMemo(() => {
+    if (!exercise) return sentenceLab.inflectionMarks;
+    return sentenceLab.inflectionMarks.filter((m) => m.category === exercise.labCategory);
+  }, [sentenceLab.inflectionMarks, exercise]);
+
+  const isSpellingExercise = exercise
+    ? exercise.labCategory === 'spelling_hamza' ||
+      exercise.labCategory === 'spelling_taa' ||
+      exercise.labCategory === 'spelling_wasl'
+    : false;
+  const isMorphologyExercise = exercise
+    ? exercise.labCategory === 'morphology_mizan'
+    : false;
+
+  const handleSelectUnitFilter = (nextUnitCode: string) => {
+    setUnitFilter(nextUnitCode);
+    const nextList =
+      nextUnitCode === 'all'
+        ? sentenceLab.exercises
+        : sentenceLab.exercises.filter((ex) => ex.unitCode === nextUnitCode);
+    const first = nextList[0];
+    if (first) {
+      setSelectedCode(first.code);
+      setActiveBrush(first.relevantRoles[0] ?? 'subject');
+    }
+    setTokenRoles({});
+    setSelectedMark(null);
+    setFeedback(null);
+    setError(null);
+  };
+
+  const handleSelectExercise = (code: string) => {
+    const target = sentenceLab.exercises.find((ex) => ex.code === code);
+    setSelectedCode(code);
+    if (target) {
+      setActiveBrush(target.relevantRoles[0] ?? 'subject');
+    }
     setTokenRoles({});
     setSelectedMark(null);
     setFeedback(null);
@@ -87,7 +217,6 @@ export function InteractiveSentenceLab({
     if (labMode !== 'role_tagging') return;
     setFeedback(null);
     setTokenRoles((prev) => {
-      // Clicking again with same brush toggles it off
       if (prev[tokenIndex] === activeBrush) {
         const next = { ...prev };
         delete next[tokenIndex];
@@ -103,7 +232,7 @@ export function InteractiveSentenceLab({
     setError(null);
     try {
       if (labMode === 'role_tagging') {
-        const payloadRoles: Record<string, RoleKey> = {};
+        const payloadRoles: Record<string, SentenceGrammaticalRole> = {};
         for (const [k, v] of Object.entries(tokenRoles)) {
           payloadRoles[k] = v;
         }
@@ -116,7 +245,13 @@ export function InteractiveSentenceLab({
         setFeedback(res);
       } else {
         if (!selectedMark) {
-          setError('اختر العلامة الإعرابية المناسبة للكلمة المظلّلة أولًا.');
+          setError(
+            isSpellingExercise
+              ? 'اختر الرسم الإملائي الصحيح للكلمة المظلّلة أولًا.'
+              : isMorphologyExercise
+              ? 'اختر الوزن أو التصنيف الصرفي الصحيح للكلمة المظلّلة أولًا.'
+              : 'اختر العلامة الإعرابية المناسبة للكلمة المظلّلة أولًا.'
+          );
           setSubmitting(false);
           return;
         }
@@ -138,33 +273,36 @@ export function InteractiveSentenceLab({
 
   if (!exercise) return null;
 
+  const nextExerciseInList = filteredExercises[selectedFilteredIdx + 1] ?? null;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header & Overall Mastery Telemetry */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <p className="text-xs font-medium text-[#0F5C5C]">
-            مختبر الإعراب والتفكيك البصري التفاعلي · بديل تطبيقي للاختيار من متعدد
+          <p className="text-xs font-medium text-[#0F5C5C] tabular-nums">
+            مختبر الإعراب والرسم والصرف البصري التفاعلي · يشمل {unitGroups.length} وحدة منهجية (
+            {sentenceLab.totalExercises} تمرينًا)
           </p>
           <h2 className="font-display text-xl font-bold text-slate-900">
-            تفكيك الجملة العربية وضبط علاماتها الإعرابية مباشرةً
+            تفكيك الجملة العربية وضبط علاماتها الإعرابية والإملائية والصرفية مباشرةً
           </h2>
           <p className="text-sm text-slate-600">
-            اختر أداة التلوين ثم انقر مباشرةً على الكلمات داخل الجملة لتحديد الفعل والفاعل والمفعول
-            به، أو اضبط العلامة الإعرابية الدقيقة لآخر الكلمة.
+            اختر الوحدة التدريبية ثم لوّن الوظائف النحوية أو حدّد المواضع الإملائية والصرفية مباشرةً
+            داخل الجملة، وانتقل إلى ضبط العلامة أو الرسم أو الميزان الصرفي الدقيق.
           </p>
         </div>
 
         <div className="flex items-center gap-6 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-slate-100">
           <div>
-            <div className="text-xs text-slate-500">تفكيك الجمل</div>
+            <div className="text-xs text-slate-500">تفكيك وتحديد الجمل</div>
             <div className="font-display text-xl font-bold text-[#0F5C5C] tabular-nums">
               {sentenceLab.roleSolvedCount} / {sentenceLab.totalExercises}
             </div>
           </div>
           <div className="w-px h-8 bg-slate-200" />
           <div>
-            <div className="text-xs text-slate-500">ضبط العلامة الإعرابية</div>
+            <div className="text-xs text-slate-500">ضبط العلامة والرسم</div>
             <div className="font-display text-xl font-bold text-[#15803D] tabular-nums">
               {sentenceLab.inflectionSolvedCount} / {sentenceLab.totalExercises}
             </div>
@@ -172,24 +310,59 @@ export function InteractiveSentenceLab({
         </div>
       </section>
 
+      {/* Unit Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 flex items-center gap-1.5 flex-wrap">
+        <button
+          type="button"
+          onClick={() => handleSelectUnitFilter('all')}
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer tabular-nums ${
+            unitFilter === 'all'
+              ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          جميع الوحدات ({sentenceLab.exercises.length})
+        </button>
+
+        {unitGroups.map((ug) => {
+          const isActive = unitFilter === ug.unitCode;
+          return (
+            <button
+              key={ug.unitCode}
+              type="button"
+              onClick={() => handleSelectUnitFilter(ug.unitCode)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer tabular-nums ${
+                isActive
+                  ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {ug.unitTitleAr} ({ug.solvedBoth}/{ug.total})
+            </button>
+          );
+        })}
+      </div>
+
       {/* 2-Zone Sandbox Layout: Exercise Rail + Interactive Stage */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         {/* Right Rail (RTL): Sentence Curriculum Selector */}
         <aside className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-4 space-y-2">
           <div className="flex items-center justify-between px-2 pb-2 border-b border-slate-100">
-            <span className="text-xs font-semibold text-slate-700">جمل المختبر (٨ جمل متدرجة)</span>
+            <span className="text-xs font-semibold text-slate-700 tabular-nums">
+              جمل المختبر ({filteredExercises.length} جملة)
+            </span>
             <Layers className="w-4 h-4 text-[#0F5C5C]" />
           </div>
 
-          <div className="space-y-1.5 max-h-[460px] overflow-y-auto">
-            {sentenceLab.exercises.map((ex, idx) => {
-              const isActive = idx === selectedExIdx;
+          <div className="space-y-1.5 max-h-[500px] overflow-y-auto">
+            {filteredExercises.map((ex) => {
+              const isActive = ex.code === exercise.code;
               const bothDone = ex.roleTaggingSolved && ex.inflectionSolved;
               return (
                 <button
                   key={ex.code}
                   type="button"
-                  onClick={() => handleSelectExercise(idx)}
+                  onClick={() => handleSelectExercise(ex.code)}
                   className={`w-full text-right p-3 rounded-lg border transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-[#0F5C5C]/5 border-[#0F5C5C]'
@@ -197,13 +370,13 @@ export function InteractiveSentenceLab({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-1">
-                    <span>
-                      {ex.microSkillTag} · {ex.difficulty}
+                    <span className="truncate">
+                      {ex.microSkillTag} · {ex.unitTitleAr} · {ex.difficulty}
                     </span>
                     {bothDone ? (
-                      <span className="text-[#15803D] font-semibold">مكتمل ✓</span>
+                      <span className="text-[#15803D] font-semibold shrink-0">مكتمل ✓</span>
                     ) : ex.roleTaggingSolved || ex.inflectionSolved ? (
-                      <span className="text-[#0369A1] font-medium">نصف مكتمل</span>
+                      <span className="text-[#0369A1] font-medium shrink-0">نصف مكتمل</span>
                     ) : null}
                   </div>
                   <div className="text-sm font-semibold text-slate-900">{ex.sentenceDisplay}</div>
@@ -220,7 +393,7 @@ export function InteractiveSentenceLab({
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
             <div>
               <p className="text-xs font-medium text-[#0F5C5C]">
-                {exercise.microSkillTag} · {exercise.difficulty}
+                {exercise.unitTitleAr} · {exercise.microSkillTag} · {exercise.difficulty}
               </p>
               <h3 className="font-display text-lg font-bold text-slate-900">{exercise.titleAr}</h3>
             </div>
@@ -235,7 +408,11 @@ export function InteractiveSentenceLab({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                ١. تفكيك وتلوين الجملة
+                {isSpellingExercise
+                  ? '١. تحديد الكلمة الإملائية'
+                  : isMorphologyExercise
+                  ? '١. تحديد الكلمة الصرفية'
+                  : '١. تفكيك وتلوين الجملة'}
               </button>
               <button
                 type="button"
@@ -246,7 +423,11 @@ export function InteractiveSentenceLab({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                ٢. ضبط العلامة الإعرابية
+                {isSpellingExercise
+                  ? '٢. اختيار الرسم الإملائي الصحيح'
+                  : isMorphologyExercise
+                  ? '٢. اختيار الوزن والتصنيف الصرفي'
+                  : '٢. ضبط العلامة الإعرابية'}
               </button>
             </div>
           </div>
@@ -259,13 +440,15 @@ export function InteractiveSentenceLab({
           {/* MODE 1: ROLE TAGGING */}
           {labMode === 'role_tagging' ? (
             <div className="space-y-6">
-              {/* Role Brush Selector (Dual-coded: color + text) */}
+              {/* Contextual Role Brush Selector */}
               <div className="space-y-2">
                 <span className="text-xs font-medium text-slate-500 block">
-                  ١) اختر الوظيفة النحوية، ثم ٢) انقر على الكلمة داخل الجملة:
+                  {isSpellingExercise || isMorphologyExercise
+                    ? 'انقر مباشرةً على الكلمة المستهدفة داخل الجملة لتمييزها:'
+                    : '١) اختر الوظيفة النحوية، ثم ٢) انقر على الكلمة داخل الجملة:'}
                 </span>
                 <div className="flex flex-wrap gap-2">
-                  {sentenceLab.rolePalette.map((item) => {
+                  {visibleRolePalette.map((item) => {
                     const st = ROLE_STYLES[item.role];
                     const active = activeBrush === item.role;
                     return (
@@ -329,14 +512,14 @@ export function InteractiveSentenceLab({
               </div>
             </div>
           ) : (
-            /* MODE 2: INFLECTION MARKING */
+            /* MODE 2: INFLECTION OR SPELLING MARKING */
             <div className="space-y-6">
               {/* Sentence Display with Highlighted Target Word */}
               <div className="p-6 sm:p-8 rounded-2xl bg-[#F7F9FA] border border-slate-200 flex flex-wrap items-center justify-center gap-3">
                 {exercise.tokens.map((tok) => {
                   const isTarget = tok.index === exercise.inflectionTarget.tokenIndex;
                   const markMeta = selectedMark
-                    ? sentenceLab.inflectionMarks.find((m) => m.code === selectedMark)
+                    ? visibleMarks.find((m) => m.code === selectedMark)
                     : null;
 
                   return (
@@ -354,7 +537,11 @@ export function InteractiveSentenceLab({
                       {isTarget && (
                         <div className="text-xs font-semibold text-[#0F5C5C] mt-1">
                           {markMeta
-                            ? `العلامة المختارة: ${markMeta.labelAr}`
+                            ? `الاختيار: ${markMeta.labelAr}`
+                            : isSpellingExercise
+                            ? 'اختر الرسم الإملائي الصحيح من الأسفل'
+                            : isMorphologyExercise
+                            ? 'اختر التصنيف والوزن الصرفي من الأسفل'
                             : 'اختر العلامة الإعرابية من الأسفل'}
                         </div>
                       )}
@@ -363,9 +550,15 @@ export function InteractiveSentenceLab({
                 })}
               </div>
 
-              {/* Inflection Mark Palette */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {sentenceLab.inflectionMarks.map((mark) => {
+              {/* Contextual Mark Palette (Grammar OR Hamza OR Taa/Haa) */}
+              <div
+                className={`grid gap-3 ${
+                  visibleMarks.length <= 4
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : 'grid-cols-2 sm:grid-cols-3'
+                }`}
+              >
+                {visibleMarks.map((mark) => {
                   const isSelected = selectedMark === mark.code;
                   return (
                     <button
@@ -396,7 +589,10 @@ export function InteractiveSentenceLab({
           )}
 
           {error && (
-            <div role="alert" className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm"
+            >
               {error}
             </div>
           )}
@@ -431,7 +627,15 @@ export function InteractiveSentenceLab({
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-60 rounded-lg cursor-pointer"
               >
                 <Sparkles className="w-4 h-4" />
-                <span>{submitting ? 'جاري التحقق...' : 'تحقق من الإعراب'}</span>
+                <span>
+                  {submitting
+                    ? 'جاري التحقق...'
+                    : isSpellingExercise
+                    ? 'تحقق من الرسم الإملائي'
+                    : isMorphologyExercise
+                    ? 'تحقق من التحليل الصرفي'
+                    : 'تحقق من الإعراب'}
+                </span>
               </button>
             </div>
           </div>
@@ -454,15 +658,19 @@ export function InteractiveSentenceLab({
                   )}
                   <span>
                     {feedback.evaluation.isCorrect
-                      ? 'أحسنت! إعراب وتفكيك دقيق ١٠٠٪'
-                      : `دقّتك ${feedback.evaluation.scoreAwarded}% — راجع الملاحظة الإعرابية أدناه`}
+                      ? isSpellingExercise
+                        ? 'أحسنت! تحديد ورسم إملائي دقيق ١٠٠٪'
+                        : isMorphologyExercise
+                        ? 'أحسنت! تحليل ووزن صرفي دقيق ١٠٠٪'
+                        : 'أحسنت! إعراب وتفكيك دقيق ١٠٠٪'
+                      : `دقّتك ${feedback.evaluation.scoreAwarded}% — راجع القاعدة اللغوية أدناه`}
                   </span>
                 </div>
 
-                {feedback.evaluation.isCorrect && selectedExIdx < sentenceLab.exercises.length - 1 && (
+                {feedback.evaluation.isCorrect && nextExerciseInList && (
                   <button
                     type="button"
-                    onClick={() => handleSelectExercise(selectedExIdx + 1)}
+                    onClick={() => handleSelectExercise(nextExerciseInList.code)}
                     className="px-3 py-1 text-xs font-semibold bg-white border border-emerald-300 text-emerald-800 rounded-lg hover:bg-emerald-100 cursor-pointer"
                   >
                     الجملة التالية ←
@@ -475,8 +683,12 @@ export function InteractiveSentenceLab({
               ) : (
                 <div className="text-sm space-y-1">
                   <p className="font-semibold">
-                    الضبط الصحيح: {feedback.evaluation.wordMarked} —{' '}
-                    {feedback.evaluation.grammaticalCaseAr}
+                    {isSpellingExercise
+                      ? 'الرسم الصحيح:'
+                      : isMorphologyExercise
+                      ? 'التصنيف الصرفي الصحيح:'
+                      : 'الضبط الصحيح:'}{' '}
+                    {feedback.evaluation.wordMarked} — {feedback.evaluation.grammaticalCaseAr}
                   </p>
                   <p className="leading-relaxed">{feedback.evaluation.explanationAr}</p>
                 </div>

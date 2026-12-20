@@ -132,7 +132,7 @@ test('Mastery Certificates: generates valid ASIP verification codes and enforces
 });
 
 test('Interactive Sentence Lab: grades Arabic visual role tagging and inflection marks accurately', () => {
-  assert.equal(SENTENCE_LAB_EXERCISES.length, 8);
+  assert.equal(SENTENCE_LAB_EXERCISES.length, 50);
 
   // SLAB-04: أكلَ التفاحةَ الطفلُ (object precedes subject)
   const perfectRoles = evaluateSentenceLabRoleTagging('SLAB-04', {

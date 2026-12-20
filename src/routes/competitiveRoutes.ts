@@ -386,9 +386,60 @@ const sentenceLabSubmitSchema = z.object({
   exerciseCode: z.string().trim().min(3).max(24),
   mode: z.enum(['role_tagging', 'inflection_marking']),
   selectedRolesByIndex: z
-    .record(z.string(), z.enum(['verb', 'subject', 'object', 'prep_phrase', 'other']))
+    .record(
+      z.string(),
+      z.enum([
+        'verb',
+        'subject',
+        'object',
+        'prep_phrase',
+        'mubtada',
+        'khabar',
+        'nasikh',
+        'modifier',
+        'spelling_target',
+        'noun_word',
+        'particle',
+        'naib_fail',
+        'morph_target',
+        'other',
+      ])
+    )
     .optional(),
-  selectedMark: z.enum(['damma', 'alif', 'waw', 'fatha', 'yaa', 'kasra']).optional(),
+  selectedMark: z
+    .enum([
+      'damma',
+      'alif',
+      'waw',
+      'fatha',
+      'yaa',
+      'kasra',
+      'hamza_nabira',
+      'hamza_waw',
+      'hamza_alif',
+      'hamza_satr',
+      'taa_marbuta',
+      'taa_maftuha',
+      'haa_marbuta',
+      'mudari_damma',
+      'mudari_fatha',
+      'mudari_sukun',
+      'mudari_hadhf_illa',
+      'mudari_thubut_nun',
+      'mudari_hadhf_nun',
+      'hamza_wasl',
+      'hamza_qata_top',
+      'hamza_qata_bottom',
+      'lam_shamsiya',
+      'lam_qamariya',
+      'mizan_faala',
+      'mizan_falala',
+      'mizan_mazid_one',
+      'mizan_mazid_two',
+      'mizan_mazid_three',
+      'mizan_mahdhuf',
+    ])
+    .optional(),
 });
 
 competitiveRouter.post(

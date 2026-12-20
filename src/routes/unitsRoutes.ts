@@ -143,6 +143,7 @@ unitsRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
     const units = await listSkillUnitsWithProgress({
       organizationId,
       actorUserId: user.id,
+      actorRole: actor.role,
       subjectCode,
       trackType,
       includeDrafts: wantsDrafts && canSeeDrafts,

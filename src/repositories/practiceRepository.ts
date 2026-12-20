@@ -33,7 +33,10 @@ import {
   type StudentSafeQuestionPayload,
 } from '../shared/mastery.ts';
 import type { QuestionType } from '../shared/questions.ts';
-import { getUnitSkillPoolForExam } from './skillUnitsRepository.ts';
+import {
+  checkSkillUnitSequentialAccess,
+  getUnitSkillPoolForExam,
+} from './skillUnitsRepository.ts';
 import { ensureDefaultSkillUnitsSeeded } from './skillUnitsSeed.ts';
 import {
   issueUnitMasteryCertificateIfEligible,
@@ -627,6 +630,23 @@ export async function getStudentPracticeDashboard(params: {
   }
 }
 
+export class UnitLockedError extends Error {
+  readonly statusCode = 403;
+  readonly requiredUnitId: number | null;
+  readonly requiredUnitTitle: string | null;
+
+  constructor(
+    message: string,
+    requiredUnitId: number | null = null,
+    requiredUnitTitle: string | null = null
+  ) {
+    super(message);
+    this.name = 'UnitLockedError';
+    this.requiredUnitId = requiredUnitId;
+    this.requiredUnitTitle = requiredUnitTitle;
+  }
+}
+
 export async function startLearningSession(params: {
   organizationId: number;
   studentId: number;
@@ -661,6 +681,20 @@ export async function startLearningSession(params: {
 
   if (!skillRow) {
     throw new Error('المهارة المطلوبة غير موجودة أو غير منشورة للتدريب بعد.');
+  }
+
+  const sequentialAccess = await checkSkillUnitSequentialAccess({
+    organizationId,
+    actorUserId,
+    actorRole,
+    skillId,
+  });
+  if (!sequentialAccess.unlocked) {
+    throw new UnitLockedError(
+      sequentialAccess.reasonAr,
+      sequentialAccess.requiredUnitId,
+      sequentialAccess.requiredUnitTitle
+    );
   }
 
   const isUnitMasteryExam = Boolean(skillRow.skill.isUnitMasteryExam && skillRow.skill.unitId);

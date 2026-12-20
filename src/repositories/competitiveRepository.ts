@@ -32,6 +32,7 @@ import {
   type DiagnosticSkillAnswerInput,
   type InflectionMarkCode,
   type SentenceGrammaticalRole,
+  type SentenceLabCategory,
 } from '../shared/competitiveFeatures.ts';
 import { evaluateStudentResponse, type QuestionRubric } from '../shared/grading.ts';
 import { sanitizeQuestionForStudent, type StudentSafeQuestionPayload } from '../shared/mastery.ts';
@@ -1254,6 +1255,10 @@ export async function verifyCertificateByCode(rawCode: string): Promise<{
 
 export interface SentenceLabSafeExerciseDto {
   code: string;
+  unitCode: string;
+  unitTitleAr: string;
+  labCategory: SentenceLabCategory;
+  relevantRoles: SentenceGrammaticalRole[];
   microSkillTag: string;
   titleAr: string;
   difficulty: 'أساسي' | 'متوسط' | 'تحدٍّ';
@@ -1327,6 +1332,10 @@ export async function getSentenceLabOverview(params: {
 
     return {
       code: ex.code,
+      unitCode: ex.unitCode,
+      unitTitleAr: ex.unitTitleAr,
+      labCategory: ex.labCategory,
+      relevantRoles: ex.relevantRoles,
       microSkillTag: ex.microSkillTag,
       titleAr: ex.titleAr,
       difficulty: ex.difficulty,

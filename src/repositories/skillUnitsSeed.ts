@@ -8,43 +8,28 @@ import {
   skillUnits,
   subjects,
 } from '../db/schema.ts';
-import type { ErrorType, QuestionType } from '../shared/questions.ts';
-import type { CognitiveLevel } from '../shared/skills.ts';
-
-interface SeedOption {
-  optionKey: string;
-  optionText: string;
-  isCorrect: boolean;
-  distractorErrorType?: ErrorType | null;
-  feedbackText?: string | null;
-}
-
-interface SeedQuestion {
-  questionText: string;
-  questionType: QuestionType;
-  difficultyLevel: number;
-  answerKeyJson: Record<string, unknown>;
-  explanation: string;
-  rationaleCorrect: string;
-  expectedErrorType: ErrorType;
-  hintsJson: string[];
-  gradeBand: '4-6' | '7-9';
-  options?: SeedOption[];
-}
-
-interface SeedMicroSkill {
-  skillCode: string;
-  microSkillTag: string;
-  unitOrder: number;
-  title: string;
-  description: string;
-  cognitiveLevel: CognitiveLevel;
-  isUnitMasteryExam: boolean;
-  explanationContent: string;
-  learningObjectives: string[];
-  commonErrors: string[];
-  questions: SeedQuestion[];
-}
+import {
+  IRAB_UNIT,
+  KALIMA_UNIT,
+  MUDARI_UNIT,
+  NAIB_FAIL_UNIT,
+} from './unitsData/batch1GrammarUnits.ts';
+import {
+  MIZAN_SARFI_UNIT,
+  WASL_QATA_UNIT,
+} from './unitsData/batch1SpellingMorphUnits.ts';
+import {
+  AL_MAFOOL_UNIT,
+  AL_MUBTADA_UNIT,
+  KANA_UNIT,
+} from './unitsData/grammarUnitsA.ts';
+import {
+  INNA_UNIT,
+  MAJRUR_UNIT,
+  NAAT_HAL_UNIT,
+} from './unitsData/grammarUnitsB.ts';
+import { HAMZA_UNIT, TAA_HAA_UNIT } from './unitsData/spellingUnits.ts';
+import type { SeedMicroSkill, SeedUnitDefinition } from './unitsData/types.ts';
 
 export const AL_FAIL_UNIT_CODE = 'GR-UNIT-FAIL';
 
@@ -1324,209 +1309,277 @@ const AL_FAIL_MICRO_SKILLS: readonly SeedMicroSkill[] = [
   },
 ];
 
+export const AL_FAIL_UNIT: SeedUnitDefinition = {
+  subjectCode: 'GR',
+  unitCode: AL_FAIL_UNIT_CODE,
+  title: 'وحدة الفاعل',
+  subtitle: 'ثماني مهارات من التعرّف الأولي إلى اختبار الإتقان',
+  description:
+    'مسار نحوي تفاعلي متدرّج يقسّم باب الفاعل إلى سبع مهارات مصغّرة متسلسلة تنتهي باختبار إتقان مختلط ومستقل بلا تلميحات.',
+  trackType: 'graded_grammar',
+  grammarTier: 'intermediate',
+  minGrade: 4,
+  maxGrade: 9,
+  sortOrder: 4,
+  microSkills: AL_FAIL_MICRO_SKILLS,
+};
+
+export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
+  // سلم النحو المتدرج (GR: 1..12)
+  KALIMA_UNIT,
+  IRAB_UNIT,
+  AL_MUBTADA_UNIT,
+  AL_FAIL_UNIT,
+  AL_MAFOOL_UNIT,
+  KANA_UNIT,
+  INNA_UNIT,
+  MAJRUR_UNIT,
+  MUDARI_UNIT,
+  NAIB_FAIL_UNIT,
+  NAAT_HAL_UNIT,
+  // سلم الإملاء والرسم (SP: 101..103)
+  WASL_QATA_UNIT,
+  TAA_HAA_UNIT,
+  HAMZA_UNIT,
+  // سلم الصرف والبنية (MO: 201)
+  MIZAN_SARFI_UNIT,
+];
+
 let seedPromise: Promise<void> | null = null;
+
+async function seedSingleUnit(
+  unitDef: SeedUnitDefinition,
+  subjectId: number
+): Promise<void> {
+  // 1. Ensure unit exists
+  const existingUnits = await withDbRetry(() =>
+    db
+      .select()
+      .from(skillUnits)
+      .where(eq(skillUnits.unitCode, unitDef.unitCode))
+      .limit(1)
+  );
+
+  let unitId = existingUnits[0]?.id;
+  if (unitId && existingUnits[0]) {
+    const existing = existingUnits[0];
+    if (
+      existing.sortOrder !== unitDef.sortOrder ||
+      existing.grammarTier !== unitDef.grammarTier ||
+      existing.trackType !== unitDef.trackType
+    ) {
+      await withDbRetry(() =>
+        db
+          .update(skillUnits)
+          .set({
+            sortOrder: unitDef.sortOrder,
+            grammarTier: unitDef.grammarTier,
+            trackType: unitDef.trackType,
+            updatedAt: new Date(),
+          })
+          .where(eq(skillUnits.id, unitId!))
+      );
+    }
+  } else if (!unitId) {
+    const [insertedUnit] = await withDbRetry(() =>
+      db
+        .insert(skillUnits)
+        .values({
+          subjectId,
+          unitCode: unitDef.unitCode,
+          title: unitDef.title,
+          subtitle: unitDef.subtitle,
+          description: unitDef.description,
+          trackType: unitDef.trackType,
+          grammarTier: unitDef.grammarTier,
+          minGrade: unitDef.minGrade,
+          maxGrade: unitDef.maxGrade,
+          sortOrder: unitDef.sortOrder,
+          publishStatus: 'published',
+        })
+        .onConflictDoNothing({ target: skillUnits.unitCode })
+        .returning({ id: skillUnits.id })
+    );
+
+    if (insertedUnit) {
+      unitId = insertedUnit.id;
+    } else {
+      const [refetched] = await withDbRetry(() =>
+        db
+          .select({ id: skillUnits.id })
+          .from(skillUnits)
+          .where(eq(skillUnits.unitCode, unitDef.unitCode))
+          .limit(1)
+      );
+      unitId = refetched?.id;
+    }
+  }
+
+  if (!unitId) return;
+
+  // 2. Ensure all micro-skills + their questions exist
+  const skillIdsByOrder = new Map<number, number>();
+
+  for (const ms of unitDef.microSkills) {
+    const existingSkillRows = await withDbRetry(() =>
+      db.select().from(skills).where(eq(skills.skillCode, ms.skillCode)).limit(1)
+    );
+
+    let skillId = existingSkillRows[0]?.id;
+    if (!skillId) {
+      const [insertedSkill] = await withDbRetry(() =>
+        db
+          .insert(skills)
+          .values({
+            subjectId,
+            unitId,
+            unitOrder: ms.unitOrder,
+            microSkillTag: ms.microSkillTag,
+            isUnitMasteryExam: ms.isUnitMasteryExam,
+            skillCode: ms.skillCode,
+            title: ms.title,
+            description: ms.description,
+            learningObjectivesJson: ms.learningObjectives,
+            minGrade: unitDef.minGrade,
+            maxGrade: unitDef.maxGrade,
+            cognitiveLevel: ms.cognitiveLevel,
+            difficultyLevelsJson: ms.isUnitMasteryExam ? [2, 3, 4] : [1, 2, 3],
+            masteryCriteriaJson: {
+              minMasteryScore: 80,
+              minAttempts: ms.isUnitMasteryExam
+                ? Math.max(4, ms.questions.length)
+                : Math.min(4, Math.max(3, ms.questions.length)),
+              minQuestionTypes: 1,
+              verificationRequired: true,
+            },
+            commonErrorsJson: ms.commonErrors,
+            explanationContent: ms.explanationContent,
+            trackType: unitDef.trackType,
+            grammarTier: unitDef.grammarTier,
+            publishStatus: 'published',
+          })
+          .onConflictDoNothing({ target: skills.skillCode })
+          .returning({ id: skills.id })
+      );
+
+      if (insertedSkill) {
+        skillId = insertedSkill.id;
+      } else {
+        const [refetchedSkill] = await withDbRetry(() =>
+          db
+            .select({ id: skills.id })
+            .from(skills)
+            .where(eq(skills.skillCode, ms.skillCode))
+            .limit(1)
+        );
+        skillId = refetchedSkill?.id;
+      }
+    } else if (existingSkillRows[0].unitId !== unitId) {
+      await withDbRetry(() =>
+        db
+          .update(skills)
+          .set({
+            unitId,
+            unitOrder: ms.unitOrder,
+            microSkillTag: ms.microSkillTag,
+            isUnitMasteryExam: ms.isUnitMasteryExam,
+            updatedAt: new Date(),
+          })
+          .where(eq(skills.id, skillId!))
+      );
+    }
+
+    if (!skillId) continue;
+    skillIdsByOrder.set(ms.unitOrder, skillId);
+
+    // Seed approved & published questions if this micro-skill has none yet
+    const existingQuestions = await withDbRetry(() =>
+      db
+        .select({ id: questions.id })
+        .from(questions)
+        .where(and(eq(questions.skillId, skillId!), eq(questions.publishStatus, 'published')))
+        .limit(1)
+    );
+
+    if (existingQuestions.length === 0) {
+      for (const q of ms.questions) {
+        const [insertedQ] = await withDbRetry(() =>
+          db
+            .insert(questions)
+            .values({
+              skillId,
+              organizationId: null,
+              questionText: q.questionText,
+              questionType: q.questionType,
+              difficultyLevel: q.difficultyLevel,
+              answerKeyJson: q.answerKeyJson,
+              explanation: q.explanation,
+              rationaleCorrect: q.rationaleCorrect,
+              commonWrongReasonsJson: [],
+              expectedErrorType: q.expectedErrorType,
+              hintsJson: q.hintsJson,
+              expectedTimeSec: 45,
+              gradeBand: q.gradeBand,
+              aiGenerated: false,
+              reviewStatus: 'approved',
+              publishStatus: 'published',
+            })
+            .returning({ id: questions.id })
+        );
+
+        if (insertedQ && q.options && q.options.length > 0) {
+          await withDbRetry(() =>
+            db.insert(questionOptions).values(
+              q.options!.map((opt, idx) => ({
+                questionId: insertedQ.id,
+                optionKey: opt.optionKey,
+                optionText: opt.optionText,
+                isCorrect: opt.isCorrect,
+                distractorErrorType: opt.distractorErrorType ?? null,
+                feedbackText: opt.feedbackText ?? null,
+                sortOrder: idx + 1,
+              }))
+            )
+          );
+        }
+      }
+    }
+  }
+
+  // 3. Link sequential prerequisites (1 -> 2 -> ... -> N)
+  for (let order = 2; order <= unitDef.microSkills.length; order += 1) {
+    const prevId = skillIdsByOrder.get(order - 1);
+    const currId = skillIdsByOrder.get(order);
+    if (prevId && currId) {
+      await withDbRetry(() =>
+        db
+          .insert(skillPrerequisites)
+          .values({
+            skillId: currId,
+            prerequisiteSkillId: prevId,
+            strength: order === unitDef.microSkills.length ? 'required' : 'recommended',
+          })
+          .onConflictDoNothing()
+      );
+    }
+  }
+}
 
 export async function ensureDefaultSkillUnitsSeeded(): Promise<void> {
   if (seedPromise) return seedPromise;
 
   seedPromise = (async () => {
     try {
-      const [grSubject] = await withDbRetry(() =>
-        db.select().from(subjects).where(eq(subjects.code, 'GR')).limit(1)
-      );
-      if (!grSubject) return;
-
-      // 1. Ensure "وحدة الفاعل" exists
-      const existingUnits = await withDbRetry(() =>
-        db
-          .select()
-          .from(skillUnits)
-          .where(eq(skillUnits.unitCode, AL_FAIL_UNIT_CODE))
-          .limit(1)
-      );
-
-      let unitId = existingUnits[0]?.id;
-      if (!unitId) {
-        const [insertedUnit] = await withDbRetry(() =>
-          db
-            .insert(skillUnits)
-            .values({
-              subjectId: grSubject.id,
-              unitCode: AL_FAIL_UNIT_CODE,
-              title: 'وحدة الفاعل',
-              subtitle: 'ثماني مهارات من التعرّف الأولي إلى اختبار الإتقان',
-              description:
-                'مسار نحوي تفاعلي متدرّج يقسّم باب الفاعل إلى سبع مهارات مصغّرة متسلسلة تنتهي باختبار إتقان مختلط ومستقل بلا تلميحات.',
-              trackType: 'graded_grammar',
-              grammarTier: 'intermediate',
-              minGrade: 4,
-              maxGrade: 9,
-              sortOrder: 1,
-              publishStatus: 'published',
-            })
-            .onConflictDoNothing({ target: skillUnits.unitCode })
-            .returning({ id: skillUnits.id })
-        );
-
-        if (insertedUnit) {
-          unitId = insertedUnit.id;
-        } else {
-          const [refetched] = await withDbRetry(() =>
-            db
-              .select({ id: skillUnits.id })
-              .from(skillUnits)
-              .where(eq(skillUnits.unitCode, AL_FAIL_UNIT_CODE))
-              .limit(1)
-          );
-          unitId = refetched?.id;
-        }
+      const subjectRows = await withDbRetry(() => db.select().from(subjects));
+      const subjectIdByCode = new Map<string, number>();
+      for (const row of subjectRows) {
+        subjectIdByCode.set(row.code, row.id);
       }
 
-      if (!unitId) return;
-
-      // 2. Ensure all 8 micro-skills (ف-1 .. ف-8) + their questions + sequential prerequisites exist
-      const skillIdsByOrder = new Map<number, number>();
-
-      for (const ms of AL_FAIL_MICRO_SKILLS) {
-        const existingSkillRows = await withDbRetry(() =>
-          db.select().from(skills).where(eq(skills.skillCode, ms.skillCode)).limit(1)
-        );
-
-        let skillId = existingSkillRows[0]?.id;
-        if (!skillId) {
-          const [insertedSkill] = await withDbRetry(() =>
-            db
-              .insert(skills)
-              .values({
-                subjectId: grSubject.id,
-                unitId,
-                unitOrder: ms.unitOrder,
-                microSkillTag: ms.microSkillTag,
-                isUnitMasteryExam: ms.isUnitMasteryExam,
-                skillCode: ms.skillCode,
-                title: ms.title,
-                description: ms.description,
-                learningObjectivesJson: ms.learningObjectives,
-                minGrade: 4,
-                maxGrade: 9,
-                cognitiveLevel: ms.cognitiveLevel,
-                difficultyLevelsJson: ms.isUnitMasteryExam ? [2, 3, 4] : [1, 2, 3],
-                masteryCriteriaJson: {
-                  minMasteryScore: 80,
-                  minAttempts: ms.isUnitMasteryExam ? 6 : 4,
-                  minQuestionTypes: 1,
-                  verificationRequired: true,
-                },
-                commonErrorsJson: ms.commonErrors,
-                explanationContent: ms.explanationContent,
-                trackType: 'graded_grammar',
-                grammarTier: 'intermediate',
-                publishStatus: 'published',
-              })
-              .onConflictDoNothing({ target: skills.skillCode })
-              .returning({ id: skills.id })
-          );
-
-          if (insertedSkill) {
-            skillId = insertedSkill.id;
-          } else {
-            const [refetchedSkill] = await withDbRetry(() =>
-              db
-                .select({ id: skills.id })
-                .from(skills)
-                .where(eq(skills.skillCode, ms.skillCode))
-                .limit(1)
-            );
-            skillId = refetchedSkill?.id;
-          }
-        } else if (existingSkillRows[0].unitId !== unitId) {
-          await withDbRetry(() =>
-            db
-              .update(skills)
-              .set({
-                unitId,
-                unitOrder: ms.unitOrder,
-                microSkillTag: ms.microSkillTag,
-                isUnitMasteryExam: ms.isUnitMasteryExam,
-                updatedAt: new Date(),
-              })
-              .where(eq(skills.id, skillId!))
-          );
-        }
-
-        if (!skillId) continue;
-        skillIdsByOrder.set(ms.unitOrder, skillId);
-
-        // Seed approved & published questions if this micro-skill has none yet
-        const existingQuestions = await withDbRetry(() =>
-          db
-            .select({ id: questions.id })
-            .from(questions)
-            .where(and(eq(questions.skillId, skillId!), eq(questions.publishStatus, 'published')))
-            .limit(1)
-        );
-
-        if (existingQuestions.length === 0) {
-          for (const q of ms.questions) {
-            const [insertedQ] = await withDbRetry(() =>
-              db
-                .insert(questions)
-                .values({
-                  skillId,
-                  organizationId: null,
-                  questionText: q.questionText,
-                  questionType: q.questionType,
-                  difficultyLevel: q.difficultyLevel,
-                  answerKeyJson: q.answerKeyJson,
-                  explanation: q.explanation,
-                  rationaleCorrect: q.rationaleCorrect,
-                  commonWrongReasonsJson: [],
-                  expectedErrorType: q.expectedErrorType,
-                  hintsJson: q.hintsJson,
-                  expectedTimeSec: 45,
-                  gradeBand: q.gradeBand,
-                  aiGenerated: false,
-                  reviewStatus: 'approved',
-                  publishStatus: 'published',
-                })
-                .returning({ id: questions.id })
-            );
-
-            if (insertedQ && q.options && q.options.length > 0) {
-              await withDbRetry(() =>
-                db.insert(questionOptions).values(
-                  q.options!.map((opt, idx) => ({
-                    questionId: insertedQ.id,
-                    optionKey: opt.optionKey,
-                    optionText: opt.optionText,
-                    isCorrect: opt.isCorrect,
-                    distractorErrorType: opt.distractorErrorType ?? null,
-                    feedbackText: opt.feedbackText ?? null,
-                    sortOrder: idx + 1,
-                  }))
-                )
-              );
-            }
-          }
-        }
-      }
-
-      // 3. Link sequential prerequisites ف-1 -> ف-2 -> ... -> ف-8
-      for (let order = 2; order <= AL_FAIL_MICRO_SKILLS.length; order += 1) {
-        const prevId = skillIdsByOrder.get(order - 1);
-        const currId = skillIdsByOrder.get(order);
-        if (prevId && currId) {
-          await withDbRetry(() =>
-            db
-              .insert(skillPrerequisites)
-              .values({
-                skillId: currId,
-                prerequisiteSkillId: prevId,
-                strength: order === AL_FAIL_MICRO_SKILLS.length ? 'required' : 'recommended',
-              })
-              .onConflictDoNothing()
-          );
-        }
+      for (const unitDef of ALL_DEFAULT_SKILL_UNITS) {
+        const subjectId = subjectIdByCode.get(unitDef.subjectCode);
+        if (!subjectId) continue;
+        await seedSingleUnit(unitDef, subjectId);
       }
     } catch (error) {
       seedPromise = null;

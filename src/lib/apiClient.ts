@@ -1,4 +1,9 @@
 import { auth } from './firebase.ts';
+import type {
+  InflectionMarkCode,
+  SentenceGrammaticalRole,
+  SentenceLabCategory,
+} from '../shared/competitiveFeatures.ts';
 import type { GradeEvaluationResult } from '../shared/grading.ts';
 import type {
   MasteryStatus,
@@ -1007,8 +1012,8 @@ export const apiClient = {
     organizationId?: number | null;
     exerciseCode: string;
     mode: 'role_tagging' | 'inflection_marking';
-    selectedRolesByIndex?: Record<string, 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other'>;
-    selectedMark?: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+    selectedRolesByIndex?: Record<string, SentenceGrammaticalRole>;
+    selectedMark?: InflectionMarkCode;
   }) =>
     apiRequest<SentenceLabSubmitResponseDto>('/api/mastery-suite/sentence-lab/submit', {
       method: 'POST',
@@ -1148,6 +1153,10 @@ export interface UnitCertificateProgressClientDto {
 
 export interface SentenceLabSafeExerciseClientDto {
   code: string;
+  unitCode: string;
+  unitTitleAr: string;
+  labCategory: SentenceLabCategory;
+  relevantRoles: SentenceGrammaticalRole[];
   microSkillTag: string;
   titleAr: string;
   difficulty: 'أساسي' | 'متوسط' | 'تحدٍّ';
@@ -1177,8 +1186,8 @@ export type SentenceLabSubmitResponseDto =
         tokenResults: Array<{
           index: number;
           text: string;
-          expectedRole: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other';
-          selectedRole: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other' | null;
+          expectedRole: SentenceGrammaticalRole;
+          selectedRole: SentenceGrammaticalRole | null;
           matched: boolean;
         }>;
         ruleSummaryAr: string;
@@ -1190,8 +1199,8 @@ export type SentenceLabSubmitResponseDto =
         exerciseCode: string;
         isCorrect: boolean;
         scoreAwarded: number;
-        selectedMark: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
-        correctMark: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+        selectedMark: InflectionMarkCode;
+        correctMark: InflectionMarkCode;
         wordMarked: string;
         grammaticalCaseAr: string;
         explanationAr: string;
@@ -1216,13 +1225,14 @@ export interface MasterySuiteOverviewDto {
     roleSolvedCount: number;
     inflectionSolvedCount: number;
     rolePalette: Array<{
-      role: 'verb' | 'subject' | 'object' | 'prep_phrase' | 'other';
+      role: SentenceGrammaticalRole;
       labelAr: string;
       shortAr: string;
       hintAr: string;
     }>;
     inflectionMarks: Array<{
-      code: 'damma' | 'alif' | 'waw' | 'fatha' | 'yaa' | 'kasra';
+      code: InflectionMarkCode;
+      category: SentenceLabCategory;
       labelAr: string;
       symbol: string;
       usageAr: string;

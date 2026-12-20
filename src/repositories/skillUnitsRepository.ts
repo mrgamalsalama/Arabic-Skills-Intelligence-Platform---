@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db, withDbRetry } from '../db/index.ts';
 import {
+  diagnosticAssessments,
   questions,
   skills,
   skillUnits,
@@ -8,10 +9,13 @@ import {
   studentSkillMastery,
   subjects,
 } from '../db/schema.ts';
+import type { DiagnosticGapMap } from '../shared/competitiveFeatures.ts';
 import type { MasteryStatus } from '../shared/mastery.ts';
 import type { GrammarTier, TrackType } from '../shared/skills.ts';
 import {
+  applySequentialUnitGating,
   computeUnitMasteryProgress,
+  isStaffRoleBypassingUnitLocks,
   pickRecommendedUnitMicroSkillId,
   type SkillUnitDto,
   type SkillUnitMicroSkillDto,
@@ -25,24 +29,79 @@ function toNumber(val: string | number | null | undefined, fallback = 0): number
   return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * Extracts unitIds where the student demonstrated strong mastery (>= 80% accuracy, zero gaps)
+ * in a completed Diagnostic Placement assessment, granting diagnostic fast-track progression.
+ */
+async function loadDiagnosticMasteredUnitIds(params: {
+  organizationId: number;
+  studentId: number;
+}): Promise<Set<number>> {
+  const rows = await withDbRetry(() =>
+    db
+      .select({ gapMapJson: diagnosticAssessments.gapMapJson })
+      .from(diagnosticAssessments)
+      .where(
+        and(
+          eq(diagnosticAssessments.organizationId, params.organizationId),
+          eq(diagnosticAssessments.studentId, params.studentId),
+          eq(diagnosticAssessments.status, 'completed')
+        )
+      )
+      .orderBy(desc(diagnosticAssessments.completedAt))
+      .limit(5)
+  );
+
+  const masteredUnits = new Set<number>();
+  for (const row of rows) {
+    const gapMap = row.gapMapJson as unknown as DiagnosticGapMap | null;
+    if (!gapMap || !Array.isArray(gapMap.skillBreakdown)) continue;
+
+    const unitTotals = new Map<
+      number,
+      { attempted: number; correct: number; hasGap: boolean }
+    >();
+    for (const item of gapMap.skillBreakdown) {
+      if (!item.unitId) continue;
+      const existing = unitTotals.get(item.unitId) ?? {
+        attempted: 0,
+        correct: 0,
+        hasGap: false,
+      };
+      existing.attempted += item.attempted;
+      existing.correct += item.correct;
+      if (item.band === 'gap') existing.hasGap = true;
+      unitTotals.set(item.unitId, existing);
+    }
+
+    for (const [unitId, agg] of unitTotals) {
+      if (agg.attempted >= 2 && !agg.hasGap && agg.correct / agg.attempted >= 0.8) {
+        masteredUnits.add(unitId);
+      }
+    }
+  }
+
+  return masteredUnits;
+}
+
 export async function listSkillUnitsWithProgress(params: {
   organizationId: number | null;
   actorUserId: number;
+  actorRole?: string;
   subjectCode?: string;
   trackType?: string;
   includeDrafts?: boolean;
 }): Promise<SkillUnitDto[]> {
   await ensureDefaultSkillUnitsSeeded();
 
+  // Always load all units for the requested subject(s) without filtering by trackType first
+  // so strict sequential locking within each subjectCode is always accurate.
   const unitConditions: SQL[] = [];
   if (!params.includeDrafts) {
     unitConditions.push(eq(skillUnits.publishStatus, 'published'));
   }
   if (params.subjectCode && params.subjectCode !== 'all') {
     unitConditions.push(eq(subjects.code, params.subjectCode.toUpperCase()));
-  }
-  if (params.trackType && params.trackType !== 'all') {
-    unitConditions.push(eq(skillUnits.trackType, params.trackType));
   }
 
   const unitRows = await withDbRetry(() =>
@@ -92,11 +151,12 @@ export async function listSkillUnitsWithProgress(params: {
     qCountMap.set(row.skillId, row.count);
   }
 
-  // Resolve student mastery in active organization if present
+  // Resolve student mastery & diagnostic exemptions in active organization if present
   const masteryBySkillId = new Map<
     number,
     { masteryScore: number; attemptsCount: number; verificationStatus: MasteryStatus }
   >();
+  let diagnosticMasteredUnitIds = new Set<number>();
 
   if (params.organizationId !== null) {
     const [studentRow] = await withDbRetry(() =>
@@ -112,20 +172,30 @@ export async function listSkillUnitsWithProgress(params: {
         .limit(1)
     );
 
-    if (studentRow && microSkillRows.length > 0) {
+    if (studentRow) {
       const skillIds = microSkillRows.map((s) => s.id);
-      const masteryRows = await withDbRetry(() =>
-        db
-          .select()
-          .from(studentSkillMastery)
-          .where(
-            and(
-              eq(studentSkillMastery.organizationId, params.organizationId!),
-              eq(studentSkillMastery.studentId, studentRow.id),
-              inArray(studentSkillMastery.skillId, skillIds)
+      const [masteryRows, diagMastered] = await Promise.all([
+        skillIds.length > 0
+          ? withDbRetry(() =>
+              db
+                .select()
+                .from(studentSkillMastery)
+                .where(
+                  and(
+                    eq(studentSkillMastery.organizationId, params.organizationId!),
+                    eq(studentSkillMastery.studentId, studentRow.id),
+                    inArray(studentSkillMastery.skillId, skillIds)
+                  )
+                )
             )
-          )
-      );
+          : Promise.resolve([]),
+        loadDiagnosticMasteredUnitIds({
+          organizationId: params.organizationId,
+          studentId: studentRow.id,
+        }),
+      ]);
+
+      diagnosticMasteredUnitIds = diagMastered;
 
       for (const m of masteryRows) {
         masteryBySkillId.set(m.skillId, {
@@ -145,7 +215,7 @@ export async function listSkillUnitsWithProgress(params: {
     else microByUnitId.set(s.unitId, [s]);
   }
 
-  return unitRows.map(({ unit, subjectCode, subjectNameAr }) => {
+  const ungatedUnits = unitRows.map(({ unit, subjectCode, subjectNameAr }) => {
     const unitSkills = microByUnitId.get(unit.id) ?? [];
 
     // Total question pool inside this unit (used for the mixed mastery exam count display)
@@ -201,6 +271,78 @@ export async function listSkillUnitsWithProgress(params: {
       microSkills,
     };
   });
+
+  const bypassLocksForStaff = isStaffRoleBypassingUnitLocks(params.actorRole);
+  const gatedUnits = applySequentialUnitGating(ungatedUnits, {
+    bypassLocksForStaff,
+    diagnosticMasteredUnitIds,
+  });
+
+  if (params.trackType && params.trackType !== 'all') {
+    return gatedUnits.filter((u) => u.trackType === params.trackType);
+  }
+
+  return gatedUnits;
+}
+
+/**
+ * Server-side strict sequential gate check invoked before starting any student practice session.
+ */
+export async function checkSkillUnitSequentialAccess(params: {
+  organizationId: number;
+  actorUserId: number;
+  actorRole: string;
+  skillId: number;
+}): Promise<
+  | { unlocked: true }
+  | {
+      unlocked: false;
+      reasonAr: string;
+      requiredUnitId: number | null;
+      requiredUnitTitle: string | null;
+    }
+> {
+  if (isStaffRoleBypassingUnitLocks(params.actorRole)) {
+    return { unlocked: true };
+  }
+
+  const [skillInfo] = await withDbRetry(() =>
+    db
+      .select({
+        unitId: skills.unitId,
+        subjectCode: subjects.code,
+      })
+      .from(skills)
+      .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+      .where(eq(skills.id, params.skillId))
+      .limit(1)
+  );
+
+  if (!skillInfo || !skillInfo.unitId) {
+    return { unlocked: true };
+  }
+
+  const subjectUnits = await listSkillUnitsWithProgress({
+    organizationId: params.organizationId,
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    subjectCode: skillInfo.subjectCode,
+    includeDrafts: false,
+  });
+
+  const targetUnit = subjectUnits.find((u) => u.id === skillInfo.unitId);
+  if (!targetUnit || !targetUnit.isLocked) {
+    return { unlocked: true };
+  }
+
+  return {
+    unlocked: false,
+    reasonAr:
+      targetUnit.unlockReasonAr ||
+      'هذه الوحدة مغلقة حاليًا ضمن المسار التسلسلي؛ أتقن الوحدة السابقة أولًا لفتحها.',
+    requiredUnitId: targetUnit.unlockRequirementUnitId,
+    requiredUnitTitle: targetUnit.unlockRequirementUnitTitle,
+  };
 }
 
 export async function getUnitSkillPoolForExam(unitId: number): Promise<number[]> {

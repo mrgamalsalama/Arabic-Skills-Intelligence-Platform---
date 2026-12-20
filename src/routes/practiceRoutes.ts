@@ -13,6 +13,7 @@ import {
   getStudentPracticeDashboard,
   startLearningSession,
   submitSessionAnswer,
+  UnitLockedError,
 } from '../repositories/practiceRepository.ts';
 import type { SessionType } from '../shared/mastery.ts';
 import { canAccessOrganization } from '../shared/rbac.ts';
@@ -160,6 +161,14 @@ practiceRouter.post('/sessions', practiceLimiter, requireAuth, async (req: AuthR
 
     return res.status(201).json(started);
   } catch (error: unknown) {
+    if (error instanceof UnitLockedError) {
+      return res.status(403).json({
+        error: error.message,
+        code: 'UNIT_LOCKED',
+        requiredUnitId: error.requiredUnitId,
+        requiredUnitTitle: error.requiredUnitTitle,
+      });
+    }
     const message = error instanceof Error ? error.message : 'تعذّر بدء جلسة التدريب.';
     return res.status(400).json({ error: message });
   }
