@@ -61,7 +61,7 @@ export function mcq(params: {
   err?: ErrorType;
   exp: string;
   ok: string;
-  hints: [string, string];
+  hints: string[];
   correct: 'A' | 'B' | 'C' | 'D';
   opts: [
     [string, string, (ErrorType | null)?],
@@ -107,7 +107,7 @@ export function tf(params: {
   exp: string;
   ok: string;
   wrongFb: string;
-  hints: [string, string];
+  hints: string[];
 }): SeedQuestion {
   const correctKey = params.isTrue ? 'true' : 'false';
   return {

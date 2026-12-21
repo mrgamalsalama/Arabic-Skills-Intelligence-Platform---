@@ -55,6 +55,33 @@ import {
   WR_PARA1_UNIT,
 } from './unitsData/batch4WritingUnits.ts';
 import {
+  GR_JUMAL_UNIT,
+  GR_TAQDIRI_UNIT,
+} from './unitsData/batch5GrammarB.ts';
+import {
+  LC_DEBATE4_UNIT,
+  LC_SPEAK3_UNIT,
+} from './unitsData/batch5ListeningUnits.ts';
+import {
+  RD_FOUND0_UNIT,
+  RD_INFO3_UNIT,
+  RD_LIT4_UNIT,
+} from './unitsData/batch5ReadingUnits.ts';
+import {
+  GR_ADAD_UNIT,
+  GR_MABNIYAT_UNIT,
+  SP_TANWIN_UNIT,
+} from './unitsData/batch5SpellingGrammarA.ts';
+import {
+  VC_DICT3_UNIT,
+  VC_FIG4_UNIT,
+} from './unitsData/batch5VocabUnits.ts';
+import {
+  WR_ACAD4_UNIT,
+  WR_NARR3_UNIT,
+  WR_SENT0_UNIT,
+} from './unitsData/batch5WritingUnits.ts';
+import {
   AL_MAFOOL_UNIT,
   AL_MUBTADA_UNIT,
   KANA_UNIT,
@@ -1361,7 +1388,7 @@ export const AL_FAIL_UNIT: SeedUnitDefinition = {
 };
 
 export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
-  // سلم النحو المتدرج (GR: 1..15)
+  // سلم النحو المتدرج (GR: 1..19 — تأسيسي، متوسط، متقدم للثانوية)
   KALIMA_UNIT,
   IRAB_UNIT,
   AL_MUBTADA_UNIT,
@@ -1377,7 +1404,12 @@ export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
   TAWABI_UNIT,
   TAMYIZ_NIDA_UNIT,
   ASALIB_SARF_UNIT,
-  // سلم الإملاء والرسم (SP: 101..105)
+  GR_MABNIYAT_UNIT,
+  GR_ADAD_UNIT,
+  GR_JUMAL_UNIT,
+  GR_TAQDIRI_UNIT,
+  // سلم الإملاء والرسم (SP: 100..105)
+  SP_TANWIN_UNIT,
   WASL_QATA_UNIT,
   TAA_HAA_UNIT,
   HAMZA_UNIT,
@@ -1392,29 +1424,61 @@ export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
   RH_BAYAN_UNIT,
   RH_MAANI_UNIT,
   RH_BADI_UNIT,
-  // سلم القراءة والفهم القرائي (RD: 401..402)
+  // سلم القراءة والفهم القرائي (RD: 400..404 — الصفوف 1–12)
+  RD_FOUND0_UNIT,
   RD_COMP1_UNIT,
   RD_CRIT2_UNIT,
-  // سلم المفردات والثروة اللغوية (VC: 501..502)
+  RD_INFO3_UNIT,
+  RD_LIT4_UNIT,
+  // سلم المفردات والثروة اللغوية (VC: 501..504 — الصفوف 1–12)
   VC_SEM1_UNIT,
   VC_ROOT2_UNIT,
-  // سلم الكتابة والتعبير (WR: 601..602)
+  VC_DICT3_UNIT,
+  VC_FIG4_UNIT,
+  // سلم الكتابة والتعبير (WR: 600..604 — الصفوف 1–12)
+  WR_SENT0_UNIT,
   WR_PARA1_UNIT,
   WR_FUNC2_UNIT,
-  // سلم الفهم السماعي والاستماع (LC: 701..702)
+  WR_NARR3_UNIT,
+  WR_ACAD4_UNIT,
+  // سلم الاستماع والتحدث والتواصل الشفهي (LC: 701..704 — الصفوف 1–12)
   LC_ACT1_UNIT,
   LC_ANAL2_UNIT,
+  LC_SPEAK3_UNIT,
+  LC_DEBATE4_UNIT,
 ];
 
-const CROSS_UNIT_PREREQUISITE_LINKS: readonly {
+export const CROSS_UNIT_PREREQUISITE_LINKS: readonly {
   prerequisiteCode: string;
   skillCode: string;
   strength: 'required' | 'recommended';
 }[] = [
+  // القراءة والفهم (RD)
+  { prerequisiteCode: 'RD-U0-08', skillCode: 'RD-U1-01', strength: 'required' },
   { prerequisiteCode: 'RD-U1-08', skillCode: 'RD-U2-01', strength: 'required' },
+  { prerequisiteCode: 'RD-U2-08', skillCode: 'RD-U3-01', strength: 'recommended' },
+  { prerequisiteCode: 'RD-U3-08', skillCode: 'RD-U4-01', strength: 'recommended' },
+  // المفردات والثروة اللغوية (VC)
   { prerequisiteCode: 'VC-U1-08', skillCode: 'VC-U2-01', strength: 'required' },
+  { prerequisiteCode: 'VC-U2-08', skillCode: 'VC-U3-01', strength: 'required' },
+  { prerequisiteCode: 'VC-U3-08', skillCode: 'VC-U4-01', strength: 'recommended' },
+  // الكتابة والتعبير (WR)
+  { prerequisiteCode: 'WR-U0-08', skillCode: 'WR-U1-01', strength: 'required' },
   { prerequisiteCode: 'WR-U1-08', skillCode: 'WR-U2-01', strength: 'required' },
+  { prerequisiteCode: 'WR-U1-08', skillCode: 'WR-U3-01', strength: 'recommended' },
+  { prerequisiteCode: 'WR-U2-08', skillCode: 'WR-U4-01', strength: 'required' },
+  // الاستماع والتحدث والمناظرة (LC)
   { prerequisiteCode: 'LC-U1-08', skillCode: 'LC-U2-01', strength: 'required' },
+  { prerequisiteCode: 'LC-U2-08', skillCode: 'LC-U3-01', strength: 'recommended' },
+  { prerequisiteCode: 'LC-U3-08', skillCode: 'LC-U4-01', strength: 'required' },
+  // الإملاء والنحو (SP & GR)
+  { prerequisiteCode: 'SP-TN-08', skillCode: 'SP-TH-01', strength: 'recommended' },
+  { prerequisiteCode: 'GR-KL-08', skillCode: 'GR-MN-01', strength: 'recommended' },
+  { prerequisiteCode: 'GR-MN-08', skillCode: 'GR-FA-01', strength: 'recommended' },
+  { prerequisiteCode: 'GR-TM-08', skillCode: 'GR-AD-01', strength: 'recommended' },
+  { prerequisiteCode: 'GR-AS-08', skillCode: 'GR-JM-01', strength: 'recommended' },
+  { prerequisiteCode: 'GR-IR-08', skillCode: 'GR-TQ-01', strength: 'recommended' },
+  // روابط بينية بين المجالات اللغوية
   { prerequisiteCode: 'VC-U1-03', skillCode: 'RD-U1-05', strength: 'recommended' },
   { prerequisiteCode: 'RD-U1-08', skillCode: 'WR-U1-01', strength: 'recommended' },
 ];
