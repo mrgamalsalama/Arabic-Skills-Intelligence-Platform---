@@ -1166,6 +1166,80 @@ export const readingAnnotationAttempts = pgTable(
   ]
 );
 
+// 37. morphology_lab_attempts (Stage 3: Arabic Root, Pattern & Augmentation Lab Attempts)
+export const morphologyLabAttempts = pgTable(
+  'morphology_lab_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    exerciseId: text('exercise_id').notNull(),
+    submittedRoot: text('submitted_root').notNull(),
+    submittedPattern: text('submitted_pattern').notNull(),
+    submittedExtraLettersJson: jsonb('submitted_extra_letters_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    isRootCorrect: boolean('is_root_correct').notNull().default(false),
+    isPatternCorrect: boolean('is_pattern_correct').notNull().default(false),
+    isExtraLettersCorrect: boolean('is_extra_letters_correct').notNull().default(false),
+    scorePercent: integer('score_percent').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_morph_attempts_student').on(table.studentId, table.createdAt),
+    index('idx_morph_attempts_exercise').on(table.exerciseId),
+  ]
+);
+
+// 38. early_warning_alerts (Stage 3: Teacher & Supervisor Early Warning Radar)
+export const earlyWarningAlerts = pgTable(
+  'early_warning_alerts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id').references(() => classrooms.id, {
+      onDelete: 'set null',
+    }),
+    studentProfileId: integer('student_profile_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    alertKey: text('alert_key').notNull(),
+    alertType: text('alert_type').notNull(), // repeated_error_pattern | inactivity_drop | mastery_low_foundation | slow_response_struggle
+    severity: text('severity').notNull().default('high'), // critical | high | medium
+    status: text('status').notNull().default('open'), // open | acknowledged | resolved
+    titleAr: text('title_ar').notNull(),
+    evidenceSummaryAr: text('evidence_summary_ar').notNull(),
+    recommendedActionAr: text('recommended_action_ar').notNull(),
+    recommendedSkillId: integer('recommended_skill_id').references(() => skills.id, {
+      onDelete: 'set null',
+    }),
+    metricsJson: jsonb('metrics_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    resolutionNoteAr: text('resolution_note_ar'),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    lastDetectedAt: timestamp('last_detected_at', { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_early_warning_org_key').on(table.organizationId, table.alertKey),
+    index('idx_early_warning_org_status').on(table.organizationId, table.status),
+    index('idx_early_warning_classroom').on(table.classroomId),
+  ]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

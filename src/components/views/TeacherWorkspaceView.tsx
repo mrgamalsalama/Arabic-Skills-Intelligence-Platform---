@@ -38,6 +38,7 @@ import { StudentDiagnosticDrawer } from '../teacher/StudentDiagnosticDrawer.tsx'
 import { DifferentiatedGroupingPanel } from '../teacher/DifferentiatedGroupingPanel.tsx';
 import { ExamBlueprintBuilderPanel } from '../teacher/ExamBlueprintBuilderPanel.tsx';
 import { WritingReviewPanel } from '../teacher/WritingReviewPanel.tsx';
+import { EarlyWarningRadarPanel } from '../teacher/EarlyWarningRadarPanel.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
 type TeacherTab = 'overview' | 'assignments' | 'intervention' | 'writing_review' | 'exams';
@@ -543,6 +544,22 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
               {/* TAB 1: CLASSROOM MASTERY & STUDENT RADAR */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
+                  {/* Early Warning Radar Panel */}
+                  <EarlyWarningRadarPanel
+                    organizationId={activeOrgId}
+                    classroomId={selectedClassroomId}
+                    canManageRemediation={canManageRemediation}
+                    onCreateRemediation={(studentProfileId, recommendedSkillId) =>
+                      handleOpenRemediationModal(studentProfileId, recommendedSkillId)
+                    }
+                    onOpenStudent={(clsId, studentProfileId) =>
+                      setSelectedStudent({
+                        classroomId: clsId,
+                        studentId: studentProfileId,
+                      })
+                    }
+                  />
+
                   {/* Students Mastery Table */}
                   <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                     <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

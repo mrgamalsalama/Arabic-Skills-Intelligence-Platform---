@@ -1471,6 +1471,67 @@ export const apiClient = {
         }),
       }
     ),
+
+  // Stage 3: Arabic Morphology & Root Explorer Lab + Early Warning Radar
+  listMorphologyExercises: () =>
+    apiRequest<MorphologyCatalogResponseDto>('/api/stage3/morphology/exercises'),
+
+  submitMorphologyAttempt: (
+    exerciseId: string,
+    input: {
+      organizationId?: number | null;
+      submittedRoot: string;
+      submittedPattern: string;
+      submittedExtraLetters: string[];
+    }
+  ) =>
+    apiRequest<MorphologySubmitResponseDto>(
+      `/api/stage3/morphology/exercises/${encodeURIComponent(exerciseId)}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          organizationId: input.organizationId ?? undefined,
+        }),
+      }
+    ),
+
+  listEarlyWarningAlerts: (input: {
+    organizationId: number;
+    classroomId?: number | null;
+    status?: 'all' | 'open' | 'acknowledged' | 'resolved';
+  }) => {
+    const params = new URLSearchParams({
+      organizationId: String(input.organizationId),
+      status: input.status ?? 'open',
+    });
+    if (input.classroomId) {
+      params.set('classroomId', String(input.classroomId));
+    }
+    return apiRequest<EarlyWarningRadarResponseDto>(
+      `/api/stage3/early-warnings?${params.toString()}`
+    );
+  },
+
+  updateEarlyWarningAlert: (
+    alertId: number,
+    input: {
+      organizationId: number;
+      status: 'open' | 'acknowledged' | 'resolved';
+      resolutionNoteAr?: string;
+    }
+  ) =>
+    apiRequest<{
+      alert: {
+        id: number;
+        status: 'open' | 'acknowledged' | 'resolved';
+        resolutionNoteAr: string | null;
+        resolvedAt: string | null;
+      };
+    }>(`/api/stage3/early-warnings/${alertId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
 };
 
 export interface DiagnosticSkillResultClientDto {
@@ -2041,6 +2102,126 @@ export interface ReadingAttemptResultClientDto {
   recommendedSkillId: number | null;
   recommendedSkillTitle: string;
 }
+
+// ============================================================
+// Stage 3 Client DTOs: Arabic Morphology Lab & Early Warning Radar
+// ============================================================
+
+export interface RootDerivativeNodeClientDto {
+  word: string;
+  patternAr: string;
+  roleAr: string;
+  meaningAr: string;
+}
+
+export interface MorphologyExerciseClientDto {
+  id: string;
+  vocalizedWord: string;
+  plainWord: string;
+  patternOptions: string[];
+  derivationTypeAr: string;
+  meaningAr: string;
+  exampleSentenceAr: string;
+  difficultyLevel: 1 | 2 | 3;
+  targetSkillCode: string;
+  bestScore: number | null;
+  attemptsCount: number;
+  solved: boolean;
+  unlockedRootDisplay: string | null;
+  unlockedPattern: string | null;
+  unlockedRootFamily: RootDerivativeNodeClientDto[] | null;
+}
+
+export interface MorphologyRootFamilyClientDto {
+  rootKey: string;
+  rootDisplay: string;
+  derivatives: RootDerivativeNodeClientDto[];
+  solvedWordsCount: number;
+  totalWordsCount: number;
+}
+
+export interface MorphologyCatalogResponseDto {
+  exercises: MorphologyExerciseClientDto[];
+  rootFamilies: MorphologyRootFamilyClientDto[];
+  summary: {
+    totalExercises: number;
+    solvedCount: number;
+    attemptedCount: number;
+    averageBestScore: number;
+  };
+}
+
+export interface MorphologySubmitResponseDto {
+  attemptId: number;
+  exerciseId: string;
+  vocalizedWord: string;
+  derivationTypeAr: string;
+  meaningAr: string;
+  exampleSentenceAr: string;
+  evaluation: {
+    scorePercent: number;
+    isRootCorrect: boolean;
+    isPatternCorrect: boolean;
+    isExtraLettersCorrect: boolean;
+    expectedRootDisplay: string;
+    expectedPattern: string;
+    expectedExtraLetters: string[];
+    feedbackItemsAr: Array<{
+      dimensionAr: string;
+      isCorrect: boolean;
+      messageAr: string;
+    }>;
+    morphologicalBreakdown: Array<{
+      letter: string;
+      isRootLetter: boolean;
+      scaleSlotAr: 'ف' | 'ع' | 'ل' | 'زائد';
+    }>;
+  };
+  rootFamily: RootDerivativeNodeClientDto[];
+  recommendedSkillId: number | null;
+  recommendedSkillTitle: string;
+}
+
+export interface EarlyWarningAlertClientDto {
+  id: number;
+  alertKey: string;
+  alertType:
+    | 'repeated_error_pattern'
+    | 'inactivity_drop'
+    | 'mastery_low_foundation'
+    | 'slow_response_struggle';
+  severity: 'critical' | 'high' | 'medium';
+  status: 'open' | 'acknowledged' | 'resolved';
+  classroomId: number | null;
+  classroomName: string;
+  studentProfileId: number;
+  studentUserId: number;
+  studentName: string;
+  gradeLevel: number;
+  titleAr: string;
+  evidenceSummaryAr: string;
+  recommendedActionAr: string;
+  recommendedSkillId: number | null;
+  recommendedSkillTitle: string | null;
+  metrics: Record<string, number | string>;
+  resolutionNoteAr: string | null;
+  resolvedAt: string | null;
+  lastDetectedAt: string;
+}
+
+export interface EarlyWarningRadarResponseDto {
+  alerts: EarlyWarningAlertClientDto[];
+  summary: {
+    openCount: number;
+    acknowledgedCount: number;
+    resolvedCount: number;
+    criticalOpenCount: number;
+    highOpenCount: number;
+    mediumOpenCount: number;
+  };
+  scannedStudentsCount: number;
+}
+
 
 
 

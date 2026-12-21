@@ -18,6 +18,7 @@ import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.ts
 import { TracksHubView } from './components/views/TracksHubView.tsx';
 import { SubscriptionsView } from './components/views/SubscriptionsView.tsx';
 import { AiTutorView } from './components/views/AiTutorView.tsx';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator.tsx';
 import type { TrackType } from './shared/skills.ts';
 
 function PlatformWorkspace() {
@@ -333,6 +334,7 @@ export default function App() {
   return (
     <AuthProvider>
       <PlatformWorkspace />
+      <OfflineIndicator />
     </AuthProvider>
   );
 }

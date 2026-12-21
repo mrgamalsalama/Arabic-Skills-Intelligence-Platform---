@@ -9,6 +9,7 @@ import {
   Compass,
   FilePenLine,
   GitBranch,
+  GitFork,
   Headphones,
   Layers,
   Play,
@@ -43,6 +44,7 @@ import { ListeningDictationStudio } from '../labs/ListeningDictationStudio.tsx';
 import { AdaptiveDiagnosticPanel } from '../labs/AdaptiveDiagnosticPanel.tsx';
 import { ArabicWritingStudio } from '../labs/ArabicWritingStudio.tsx';
 import { InteractiveReadingLab } from '../labs/InteractiveReadingLab.tsx';
+import { ArabicMorphologyLab } from '../labs/ArabicMorphologyLab.tsx';
 
 type PracticeMainTab = 'units' | 'sentence_lab' | 'review_diag' | 'achievements';
 
@@ -57,7 +59,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
   const [activeTab, setActiveTab] = useState<PracticeMainTab>('units');
   const [arabicLabSubTab, setArabicLabSubTab] = useState<
-    'audio_dictation' | 'writing_studio' | 'reading_lab' | 'sentence'
+    'audio_dictation' | 'writing_studio' | 'reading_lab' | 'morphology_lab' | 'sentence'
   >('audio_dictation');
   const [reviewSubTab, setReviewSubTab] = useState<
     'adaptive_diag' | 'spaced_rep' | 'diagnostic'
@@ -247,7 +249,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
               id: 'sentence_lab' as const,
               label: 'المختبرات العربية',
               icon: Layers,
-              meta: '٤ مختبرات تفاعلية',
+              meta: '٥ مختبرات تفاعلية',
             },
             {
               id: 'review_diag' as const,
@@ -351,6 +353,18 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
               </button>
               <button
                 type="button"
+                onClick={() => setArabicLabSubTab('morphology_lab')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'morphology_lab'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <GitFork className="w-3.5 h-3.5" />
+                <span>الجذور والميزان الصرفي</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setArabicLabSubTab('sentence')}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   arabicLabSubTab === 'sentence'
@@ -367,10 +381,6 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 </span>
               </button>
             </div>
-
-            <div className="text-xs text-slate-500">
-              المرحلة ٣ القادمة: مختبر الجذور والميزان الصرفي
-            </div>
           </div>
 
           {arabicLabSubTab === 'audio_dictation' ? (
@@ -384,6 +394,13 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
             <ArabicWritingStudio organizationId={activeOrgId} />
           ) : arabicLabSubTab === 'reading_lab' ? (
             <InteractiveReadingLab
+              organizationId={activeOrgId}
+              onLaunchSkillPractice={(skillId, sessionType) => {
+                void handleStartSession(skillId, sessionType);
+              }}
+            />
+          ) : arabicLabSubTab === 'morphology_lab' ? (
+            <ArabicMorphologyLab
               organizationId={activeOrgId}
               onLaunchSkillPractice={(skillId, sessionType) => {
                 void handleStartSession(skillId, sessionType);
