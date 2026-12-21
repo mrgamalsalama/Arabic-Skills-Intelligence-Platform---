@@ -19,6 +19,13 @@ import {
   reviewAndPublishQuestion,
   updateQuestion,
 } from '../repositories/questionsRepository.ts';
+import {
+  auditSkillQuestionsQa,
+  bulkApproveBankDepthQuestions,
+  generateStagedSkillBatch,
+  getBankDepthOverview,
+  getSkillBankDepthDetail,
+} from '../repositories/bankDepthRepository.ts';
 import { evaluateStudentResponse, type QuestionRubric } from '../shared/grading.ts';
 import {
   buildSampleQti21ZipBytes,
@@ -44,6 +51,7 @@ const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 })
 
 const qtiImportJsonParser = express.json({ limit: '6mb' });
 const qtiImportLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
+const batchGenerateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 12 });
 
 type QuestionBankAccessLevel = 'full' | 'review' | 'author' | 'none';
 
@@ -474,6 +482,181 @@ questionsRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
     return res.status(500).json({ error: message });
   }
 });
+
+// -----------------------------------------------------------------------------
+// Question Bank Depth Engine (25 Questions per Micro-Skill) Endpoints
+// -----------------------------------------------------------------------------
+
+const generateBatchSchema = z.object({
+  batchSize: z.number().int().min(1).max(8).default(6),
+});
+
+const bulkApproveSchema = z
+  .object({
+    skillId: z.number().int().positive().optional(),
+    batchId: z.number().int().positive().optional(),
+    questionIds: z.array(z.number().int().positive()).max(50).optional(),
+    onlyQaPassed: z.boolean().default(true),
+  })
+  .refine(
+    (d) => Boolean(d.skillId || d.batchId || (d.questionIds && d.questionIds.length > 0)),
+    { message: 'يجب تحديد المهارة أو الدفعة أو قائمة الأسئلة المراد اعتمادها.' }
+  );
+
+// GET /api/questions/bank-depth/overview
+questionsRouter.get('/bank-depth/overview', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const access = await resolveQuestionBankAccess(req);
+    if (access.level === 'none') {
+      return res.status(403).json({
+        error: 'استوديو عمق بنك الأسئلة مخصص للمعلمين والمشرفين الأكاديميين وإدارة المنصة فقط.',
+      });
+    }
+    const overview = await getBankDepthOverview();
+    return res.json({ overview, accessLevel: access.level });
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error ? error.message : 'تعذّر تحميل لوحة عمق بنك الأسئلة.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+// GET /api/questions/bank-depth/skills/:skillId
+questionsRouter.get('/bank-depth/skills/:skillId', requireAuth, async (req: AuthRequest, res) => {
+  const skillId = Number(req.params.skillId);
+  if (!Number.isInteger(skillId) || skillId <= 0) {
+    return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
+  }
+
+  try {
+    const access = await resolveQuestionBankAccess(req);
+    if (access.level === 'none') {
+      return res.status(403).json({
+        error: 'استعراض مصفوفة عمق المهارة مخصص للمعلمين والمشرفين وإدارة المنصة فقط.',
+      });
+    }
+    const batchSize = req.query.batchSize ? Number(req.query.batchSize) : 6;
+    const detail = await getSkillBankDepthDetail(skillId, {
+      batchSize: Number.isInteger(batchSize) ? batchSize : 6,
+    });
+    if (!detail) {
+      return res.status(404).json({ error: 'المهارة المطلوبة غير موجودة.' });
+    }
+    return res.json({ detail, accessLevel: access.level });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل تفاصيل عمق المهارة.';
+    return res.status(500).json({ error: message });
+  }
+});
+
+// POST /api/questions/bank-depth/skills/:skillId/generate
+questionsRouter.post(
+  '/bank-depth/skills/:skillId/generate',
+  batchGenerateLimiter,
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    const skillId = Number(req.params.skillId);
+    if (!Number.isInteger(skillId) || skillId <= 0) {
+      return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
+    }
+
+    const access = await resolveQuestionBankAccess(req);
+    if (access.level === 'none') {
+      return res.status(403).json({
+        error: 'توليد دفعات بنك الأسئلة مخصص للمعلمين والمشرفين الأكاديميين وإدارة المنصة فقط.',
+      });
+    }
+
+    const parsed = generateBatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'حجم الدفعة المطلوب غير صالح (1–8).',
+      });
+    }
+
+    try {
+      const result = await generateStagedSkillBatch({
+        skillId,
+        batchSize: parsed.data.batchSize,
+        actorUserId: req.authUser!.id,
+        actorRole: access.actorRole,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json(result);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'تعذّر توليد الدفعة المكمّلة للمهارة.';
+      return res.status(400).json({ error: message });
+    }
+  }
+);
+
+// POST /api/questions/bank-depth/skills/:skillId/audit
+questionsRouter.post(
+  '/bank-depth/skills/:skillId/audit',
+  mutationLimiter,
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    const skillId = Number(req.params.skillId);
+    if (!Number.isInteger(skillId) || skillId <= 0) {
+      return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
+    }
+
+    const access = await resolveQuestionBankAccess(req);
+    if (access.level !== 'full' && access.level !== 'review') {
+      return res.status(403).json({
+        error: 'تدقيق جودة أسئلة المهارة مخصص للمشرف الأكاديمي ومدير المنصة فقط.',
+      });
+    }
+
+    try {
+      const audit = await auditSkillQuestionsQa(skillId);
+      return res.json({ audit });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر تنفيذ التدقيق الآلي للمهارة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// POST /api/questions/bank-depth/approve
+questionsRouter.post(
+  '/bank-depth/approve',
+  mutationLimiter,
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    const access = await resolveQuestionBankAccess(req);
+    if (access.level !== 'full' && access.level !== 'review') {
+      return res.status(403).json({
+        error: 'اعتماد الدفعات ونشرها مخصص للمشرف الأكاديمي ومدير المنصة فقط.',
+      });
+    }
+
+    const parsed = bulkApproveSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات الاعتماد الجماعي غير صالحة.',
+      });
+    }
+
+    try {
+      const result = await bulkApproveBankDepthQuestions({
+        skillId: parsed.data.skillId,
+        batchId: parsed.data.batchId,
+        questionIds: parsed.data.questionIds,
+        onlyQaPassed: parsed.data.onlyQaPassed,
+        actorUserId: req.authUser!.id,
+        actorRole: access.actorRole,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json(result);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'تعذّر اعتماد ونشر الدفعة المحددة.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
 
 // GET /api/questions/:id
 questionsRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {

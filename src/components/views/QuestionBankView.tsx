@@ -33,6 +33,7 @@ import { QuestionDetailDrawer } from '../questions/QuestionDetailDrawer.tsx';
 import { QuestionEditorModal } from '../questions/QuestionEditorModal.tsx';
 import { AiQuestionDraftModal } from '../questions/AiQuestionDraftModal.tsx';
 import { QtiImportModal } from '../questions/QtiImportModal.tsx';
+import { QuestionBankDepthStudio } from '../questions/QuestionBankDepthStudio.tsx';
 
 interface QuestionBankViewProps {
   initialSkillId?: number;
@@ -40,6 +41,7 @@ interface QuestionBankViewProps {
 }
 
 type QueueTab = 'all' | 'pending_review' | 'approved_published' | 'needs_revision' | 'ai_generated';
+type BankWorkspaceMode = 'browser' | 'depth_studio';
 
 export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBankViewProps) {
   const { activeOrgId, activeRole, subjects, hasEffectiveActivePermission } = useAuth();
@@ -48,7 +50,9 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
   const canReview = canManage || hasEffectiveActivePermission('academic:review_content');
   const canAuthor = canReview || activeRole === 'teacher';
 
-  // Queue & filters
+  // Workspace Mode & Queue filters
+  const [workspaceMode, setWorkspaceMode] = useState<BankWorkspaceMode>('browser');
+  const [depthRefreshSignal, setDepthRefreshSignal] = useState(0);
   const [queueTab, setQueueTab] = useState<QueueTab>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [unitFilter, setUnitFilter] = useState<string>(
@@ -189,6 +193,7 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
     }
     void loadMeta();
     void loadQuestions();
+    setDepthRefreshSignal((n) => n + 1);
   };
 
   const handleAiGenerated = (createdList: QuestionDto[]) => {
@@ -300,8 +305,55 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
         </div>
       )}
 
-      {/* Live Summary KPI Strip */}
-      {summary && (
+      {/* Workspace Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-2">
+        <div className="inline-flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('browser')}
+            className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+              workspaceMode === 'browser'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            مستعرض بنك الأسئلة
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('depth_studio')}
+            className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+              workspaceMode === 'depth_studio'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            استوديو عمق البنك (٢٥ سؤالًا / مهارة)
+          </button>
+        </div>
+        <div className="text-xs text-slate-500 px-2">
+          {workspaceMode === 'depth_studio'
+            ? 'الإنتاج المرحلي المتدرّج · فحص آلي من ١٢ معيارًا · منع التكرار'
+            : 'استعراض شامل وتصفية ومراجعة فردية لجميع الأسئلة'}
+        </div>
+      </div>
+
+      {workspaceMode === 'depth_studio' ? (
+        <QuestionBankDepthStudio
+          canReview={canReview}
+          canAuthor={canAuthor}
+          refreshSignal={depthRefreshSignal}
+          onOpenQuestionDetail={(q) => setActiveQuestion(q)}
+          onBankMutated={(msg) => {
+            setFeedbackNotice(msg);
+            void loadMeta();
+            void loadQuestions();
+          }}
+        />
+      ) : (
+        <>
+          {/* Live Summary KPI Strip */}
+          {summary && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
@@ -611,6 +663,8 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* Question Detail Drawer with Review Gate + Live Server Grading Tester */}
       {activeQuestion && (

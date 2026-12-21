@@ -316,6 +316,9 @@ export const questions = pgTable(
       onDelete: 'set null',
     }),
     publishStatus: text('publish_status').notNull().default('draft'), // draft | published | archived
+    fingerprintHash: text('fingerprint_hash'), // normalized Arabic text hash for anti-duplication
+    qaReportJson: jsonb('qa_report_json').$type<Record<string, unknown>>(), // 12-rule deterministic Arabic QA report
+    productionBatchId: integer('production_batch_id'), // optional link to question_production_batches.id
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -324,6 +327,8 @@ export const questions = pgTable(
     index('idx_questions_skill_diff').on(table.skillId, table.difficultyLevel),
     index('idx_questions_review_publish').on(table.reviewStatus, table.publishStatus),
     index('idx_questions_org').on(table.organizationId),
+    index('idx_questions_fingerprint').on(table.skillId, table.fingerprintHash),
+    index('idx_questions_batch').on(table.productionBatchId),
   ]
 );
 
@@ -1237,6 +1242,40 @@ export const earlyWarningAlerts = pgTable(
     uniqueIndex('uq_early_warning_org_key').on(table.organizationId, table.alertKey),
     index('idx_early_warning_org_status').on(table.organizationId, table.status),
     index('idx_early_warning_classroom').on(table.classroomId),
+  ]
+);
+
+// 39. question_production_batches (Staged 25-question/skill Bank Depth Production & QA Tracking)
+export const questionProductionBatches = pgTable(
+  'question_production_batches',
+  {
+    id: serial('id').primaryKey(),
+    unitId: integer('unit_id').references(() => skillUnits.id, { onDelete: 'set null' }),
+    skillId: integer('skill_id').references(() => skills.id, { onDelete: 'set null' }),
+    stageCode: text('stage_code').notNull().default('stage_1_reading_spelling'),
+    targetPerSkill: integer('target_per_skill').notNull().default(25),
+    requestedCount: integer('requested_count').notNull().default(0),
+    generatedCount: integer('generated_count').notNull().default(0),
+    qaPassedCount: integer('qa_passed_count').notNull().default(0),
+    duplicateRejectedCount: integer('duplicate_rejected_count').notNull().default(0),
+    approvedCount: integer('approved_count').notNull().default(0),
+    status: text('status').notNull().default('pending_review'), // generating | pending_review | partially_approved | completed | failed
+    modelName: text('model_name'),
+    summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().notNull().default({}),
+    errorMessage: text('error_message'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_qprod_batches_skill').on(table.skillId),
+    index('idx_qprod_batches_unit').on(table.unitId),
+    index('idx_qprod_batches_stage').on(table.stageCode, table.status),
   ]
 );
 

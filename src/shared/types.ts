@@ -1029,5 +1029,182 @@ export interface QtiImportResponseDto {
   errors: Array<{ fileName: string; message: string }>;
 }
 
+// Question Bank Depth Engine (25 Questions per Micro-Skill) DTOs
+export interface BankDepthSkillRowDto {
+  skillId: number;
+  skillCode: string;
+  title: string;
+  unitOrder: number;
+  isUnitMasteryExam: boolean;
+  minGrade: number;
+  maxGrade: number;
+  approvedCount: number;
+  pendingCount: number;
+  qaPassedPendingCount: number;
+  targetCount: number;
+  completionPercent: number;
+}
+
+export interface BankDepthUnitSummaryDto {
+  unitId: number;
+  unitCode: string;
+  title: string;
+  subjectCode: string;
+  subjectNameAr: string;
+  stageCode: string;
+  minGrade: number;
+  maxGrade: number;
+  skillCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  targetCount: number;
+  completionPercent: number;
+  skills: BankDepthSkillRowDto[];
+}
+
+export interface BankDepthStageSummaryDto {
+  code: string;
+  order: number;
+  titleAr: string;
+  subtitleAr: string;
+  unitCount: number;
+  skillCount: number;
+  approvedCount: number;
+  pendingCount: number;
+  targetCount: number;
+  completionPercent: number;
+}
+
+export interface BankProductionBatchDto {
+  id: number;
+  unitId: number | null;
+  skillId: number | null;
+  skillCode: string | null;
+  skillTitle: string | null;
+  stageCode: string;
+  targetPerSkill: number;
+  requestedCount: number;
+  generatedCount: number;
+  qaPassedCount: number;
+  duplicateRejectedCount: number;
+  approvedCount: number;
+  status: string;
+  modelName: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface BankDepthOverviewDto {
+  targetPerSkill: number;
+  totals: {
+    totalUnits: number;
+    totalSkills: number;
+    totalTargetQuestions: number;
+    totalApprovedQuestions: number;
+    totalPendingQuestions: number;
+    completionPercent: number;
+  };
+  stages: BankDepthStageSummaryDto[];
+  units: BankDepthUnitSummaryDto[];
+  recentBatches: BankProductionBatchDto[];
+}
+
+export interface BankDepthQuestionReviewItemDto {
+  id: number;
+  skillId: number;
+  questionText: string;
+  questionType: string;
+  difficultyLevel: number;
+  gradeBand: string;
+  reviewStatus: string;
+  publishStatus: string;
+  aiGenerated: boolean;
+  explanation: string;
+  rationaleCorrect: string | null;
+  expectedErrorType: string | null;
+  hints: string[];
+  answerKeyJson: Record<string, unknown>;
+  options: QuestionOptionDto[];
+  productionBatchId: number | null;
+  fingerprintHash: string | null;
+  qaReport: {
+    passed: boolean;
+    score: number;
+    fingerprintHash: string;
+    maxSimilarity: number;
+    closestExistingText?: string | null;
+    blockingIssues: string[];
+    warnings: string[];
+    checks: Array<{
+      ruleId: string;
+      labelAr: string;
+      status: 'pass' | 'warning' | 'fail';
+      detailAr: string;
+    }>;
+  };
+  createdAt: string;
+}
+
+export interface SkillBankDepthDetailDto {
+  skill: {
+    id: number;
+    skillCode: string;
+    title: string;
+    description: string;
+    subjectCode: string;
+    subjectNameAr: string;
+    unitId: number | null;
+    unitCode: string | null;
+    unitTitle: string | null;
+    stageCode: string;
+    minGrade: number;
+    maxGrade: number;
+    isUnitMasteryExam: boolean;
+  };
+  matrix: {
+    targetTotal: number;
+    currentApprovedCount: number;
+    currentPendingCount: number;
+    remainingToTarget: number;
+    completionPercent: number;
+    byType: Record<
+      'mcq' | 'true_false' | 'fill_blank' | 'error_spotting' | 'classification',
+      { current: number; target: number; missing: number }
+    >;
+    byDifficulty: Record<1 | 2 | 3 | 4, { current: number; target: number; missing: number }>;
+    nextBatchSlots: Array<{
+      questionType: 'mcq' | 'true_false' | 'fill_blank' | 'error_spotting' | 'classification';
+      difficultyLevel: 1 | 2 | 3 | 4;
+    }>;
+  };
+  pendingQuestions: BankDepthQuestionReviewItemDto[];
+  approvedQuestions: BankDepthQuestionReviewItemDto[];
+  recentBatches: BankProductionBatchDto[];
+}
+
+export interface GenerateStagedBatchResponseDto {
+  batch: BankProductionBatchDto;
+  createdCount: number;
+  qaPassedCount: number;
+  duplicateRejectedCount: number;
+  skippedCount: number;
+  modelName: string;
+  detail: SkillBankDepthDetailDto;
+}
+
+export interface BulkApproveQuestionsResponseDto {
+  approvedCount: number;
+  skippedCount: number;
+  approvedIds: number[];
+}
+
+export interface SkillQaAuditResponseDto {
+  auditedCount: number;
+  passedCount: number;
+  flaggedCount: number;
+  averageScore: number;
+}
+
+
 
 

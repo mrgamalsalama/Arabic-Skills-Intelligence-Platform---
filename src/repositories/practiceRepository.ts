@@ -34,6 +34,10 @@ import {
 } from '../shared/mastery.ts';
 import type { QuestionType } from '../shared/questions.ts';
 import {
+  pickNonRepeatingAdaptiveQuestion,
+  type StudentQuestionHistoryEntry,
+} from '../shared/questionBankQa.ts';
+import {
   checkSkillUnitSequentialAccess,
   getUnitSkillPoolForExam,
 } from './skillUnitsRepository.ts';
@@ -154,6 +158,8 @@ export async function ensureStudentProfileForOrg(params: {
 }
 
 async function selectAdaptiveQuestionForSession(params: {
+  organizationId?: number;
+  studentId?: number;
   skillId: number;
   skillIdsPool?: number[];
   coveredSkillIds?: number[];
@@ -162,6 +168,8 @@ async function selectAdaptiveQuestionForSession(params: {
   hintsAllowed: boolean;
 }): Promise<StudentSafeQuestionPayload | null> {
   const {
+    organizationId,
+    studentId,
     skillId,
     skillIdsPool,
     coveredSkillIds = [],
@@ -171,8 +179,9 @@ async function selectAdaptiveQuestionForSession(params: {
   } = params;
 
   const isMultiSkillExam = Array.isArray(skillIdsPool) && skillIdsPool.length > 1;
+  const targetSkillIds = isMultiSkillExam ? skillIdsPool : [skillId];
   const skillFilter = isMultiSkillExam
-    ? inArray(questions.skillId, skillIdsPool)
+    ? inArray(questions.skillId, targetSkillIds)
     : eq(questions.skillId, skillId);
 
   const pool = await db
@@ -189,26 +198,49 @@ async function selectAdaptiveQuestionForSession(params: {
 
   if (pool.length === 0) return null;
 
-  const excludeSet = new Set(excludeQuestionIds);
-  const unseen = pool.filter((q) => !excludeSet.has(q.id));
-  if (unseen.length === 0) return null;
+  // Cross-session non-repeating history: load all prior responses by this student on questions in this pool
+  const historyByQuestionId = new Map<number, StudentQuestionHistoryEntry>();
+  if (organizationId && studentId) {
+    const poolIds = pool.map((q) => q.id);
+    const priorRows = await db
+      .select({
+        questionId: studentResponses.questionId,
+        isCorrect: studentResponses.isCorrect,
+        createdAt: studentResponses.createdAt,
+      })
+      .from(studentResponses)
+      .where(
+        and(
+          eq(studentResponses.organizationId, organizationId),
+          eq(studentResponses.studentId, studentId),
+          inArray(studentResponses.questionId, poolIds)
+        )
+      )
+      .orderBy(asc(studentResponses.createdAt), asc(studentResponses.id));
 
-  const coveredSet = new Set(coveredSkillIds);
-
-  // Pick the unseen question closest to targetDifficulty; for mixed unit exams, prioritize uncovered micro-skills first
-  unseen.sort((a, b) => {
-    if (isMultiSkillExam) {
-      const aCovered = coveredSet.has(a.skillId) ? 1 : 0;
-      const bCovered = coveredSet.has(b.skillId) ? 1 : 0;
-      if (aCovered !== bCovered) return aCovered - bCovered;
+    for (const row of priorRows) {
+      const prev = historyByQuestionId.get(row.questionId);
+      const seenMs = row.createdAt ? new Date(row.createdAt).getTime() : 0;
+      historyByQuestionId.set(row.questionId, {
+        questionId: row.questionId,
+        seenCount: (prev?.seenCount ?? 0) + 1,
+        lastSeenAtMs: Math.max(prev?.lastSeenAtMs ?? 0, seenMs),
+        lastWasCorrect: Boolean(row.isCorrect),
+      });
     }
-    const diffA = Math.abs(a.difficultyLevel - targetDifficulty);
-    const diffB = Math.abs(b.difficultyLevel - targetDifficulty);
-    if (diffA !== diffB) return diffA - diffB;
-    return a.id - b.id;
+  }
+
+  const chosen = pickNonRepeatingAdaptiveQuestion({
+    pool,
+    excludeInCurrentSessionIds: excludeQuestionIds,
+    historyByQuestionId,
+    targetDifficulty,
+    isMultiSkillExam,
+    coveredSkillIds,
   });
 
-  const chosen = unseen[0];
+  if (!chosen) return null;
+
   const opts = await db
     .select({
       optionKey: questionOptions.optionKey,
@@ -753,6 +785,8 @@ export async function startLearningSession(params: {
   const hintsAllowed = effectiveSessionType !== 'verification';
 
   const firstQuestion = await selectAdaptiveQuestionForSession({
+    organizationId,
+    studentId,
     skillId,
     skillIdsPool: isUnitMasteryExam ? skillIdsPool : undefined,
     coveredSkillIds: [],
@@ -1123,6 +1157,8 @@ export async function submitSessionAnswer(params: {
   if (answeredCount < targetQuestionCount) {
     const coveredSkillIds = sessionRespRows.map((r) => r.questionSkillId);
     nextQuestion = await selectAdaptiveQuestionForSession({
+      organizationId,
+      studentId,
       skillId: skill.id,
       skillIdsPool: isUnitMasteryExam ? unitSkillPool : undefined,
       coveredSkillIds,

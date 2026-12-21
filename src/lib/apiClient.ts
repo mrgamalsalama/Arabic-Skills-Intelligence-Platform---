@@ -36,8 +36,11 @@ import type {
   AssignmentDetailDto,
   AssignmentSummaryDto,
   AuditLogDto,
+  BankDepthOverviewDto,
+  BulkApproveQuestionsResponseDto,
   ClassroomDto,
   ExecutiveReportDto,
+  GenerateStagedBatchResponseDto,
   MeResponseDto,
   OnboardingProgressDto,
   OrgMemberDto,
@@ -52,9 +55,11 @@ import type {
   QtiImportResponseDto,
   QuestionDto,
   QuestionsSummaryDto,
+  SkillBankDepthDetailDto,
   SkillBulkImportResponseDto,
   SkillDetailDto,
   SkillMasteryCriteria,
+  SkillQaAuditResponseDto,
   SkillsDomainSummaryDto,
   SkillsGraphResponseDto,
   SkillSummaryDto,
@@ -555,6 +560,50 @@ export const apiClient = {
         body: JSON.stringify({ submittedAnswer }),
       }
     ),
+
+  // Question Bank Depth Engine (25 Questions per Micro-Skill) APIs
+  getBankDepthOverview: () =>
+    apiRequest<{ overview: BankDepthOverviewDto; accessLevel: string }>(
+      '/api/questions/bank-depth/overview'
+    ),
+
+  getSkillBankDepthDetail: (skillId: number, batchSize = 6) =>
+    apiRequest<{ detail: SkillBankDepthDetailDto; accessLevel: string }>(
+      `/api/questions/bank-depth/skills/${skillId}?batchSize=${batchSize}`
+    ),
+
+  generateStagedSkillBatch: (skillId: number, batchSize = 6) =>
+    apiRequest<GenerateStagedBatchResponseDto>(
+      `/api/questions/bank-depth/skills/${skillId}/generate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ batchSize }),
+      }
+    ),
+
+  auditSkillQuestionsQa: (skillId: number) =>
+    apiRequest<{ audit: SkillQaAuditResponseDto }>(
+      `/api/questions/bank-depth/skills/${skillId}/audit`,
+      {
+        method: 'POST',
+      }
+    ),
+
+  bulkApproveBankDepthQuestions: (input: {
+    skillId?: number;
+    batchId?: number;
+    questionIds?: number[];
+    onlyQaPassed?: boolean;
+  }) =>
+    apiRequest<BulkApproveQuestionsResponseDto>('/api/questions/bank-depth/approve', {
+      method: 'POST',
+      body: JSON.stringify({
+        skillId: input.skillId,
+        batchId: input.batchId,
+        questionIds: input.questionIds,
+        onlyQaPassed: input.onlyQaPassed ?? true,
+      }),
+    }),
 
   // Phase 4: Student Adaptive Practice, Error Diagnosis & Verified Mastery APIs
   getPracticeDashboard: (organizationId?: number | null) => {
