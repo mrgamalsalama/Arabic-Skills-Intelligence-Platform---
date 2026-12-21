@@ -856,6 +856,316 @@ export const interventionBatches = pgTable(
   ]
 );
 
+// 30. adaptive_diagnostic_sessions (DAG-Aware Adaptive Diagnostic & Root-Cause Sessions)
+export const adaptiveDiagnosticSessions = pgTable(
+  'adaptive_diagnostic_sessions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    subjectCodeFilter: text('subject_code_filter'),
+    maxQuestions: integer('max_questions').notNull().default(10),
+    status: text('status').notNull().default('in_progress'), // in_progress | completed
+    currentQuestionId: integer('current_question_id').references(() => questions.id, {
+      onDelete: 'set null',
+    }),
+    currentSkillId: integer('current_skill_id').references(() => skills.id, {
+      onDelete: 'set null',
+    }),
+    currentProbeReason: text('current_probe_reason').notNull().default('initial'),
+    currentTriggeredBySkillId: integer('current_triggered_by_skill_id'),
+    currentDepth: integer('current_depth').notNull().default(0),
+    pendingQueueJson: jsonb('pending_queue_json')
+      .$type<Array<{ skillId: number; triggeredBySkillId: number; depth: number }>>()
+      .notNull()
+      .default([]),
+    historyJson: jsonb('history_json')
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
+    reportJson: jsonb('report_json').$type<Record<string, unknown> | null>(),
+    overallAccuracyPercent: integer('overall_accuracy_percent'),
+    rootGapsCount: integer('root_gaps_count').notNull().default(0),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('idx_adaptive_diag_student').on(table.studentId, table.startedAt),
+    index('idx_adaptive_diag_org').on(table.organizationId, table.status),
+  ]
+);
+
+// 31. audio_dictation_items (Listening & Audio Dictation Studio Exercises + Hybrid Audio Cache)
+export const audioDictationItems = pgTable(
+  'audio_dictation_items',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    itemCode: text('item_code').notNull().unique(),
+    mode: text('mode').notNull().default('dictation'), // dictation | listening
+    title: text('title').notNull(),
+    difficultyLevel: integer('difficulty_level').notNull().default(1), // 1..3
+    gradeBand: text('grade_band').notNull().default('4-9'),
+    targetSkillCode: text('target_skill_code').notNull(),
+    vocalizedText: text('vocalized_text').notNull(),
+    maxReplays: integer('max_replays').notNull().default(3),
+    focusRuleAr: text('focus_rule_ar').notNull(),
+    comprehensionQuestionsJson: jsonb('comprehension_questions_json')
+      .$type<
+        Array<{
+          id: string;
+          prompt: string;
+          options: Array<{ key: string; text: string }>;
+          correctKey: string;
+          explanation: string;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    ttsAudioBase64: text('tts_audio_base64'),
+    ttsAudioMimeType: text('tts_audio_mime_type'),
+    ttsTextHash: text('tts_text_hash'),
+    customAudioBase64: text('custom_audio_base64'),
+    customAudioMimeType: text('custom_audio_mime_type'),
+    customAudioFileName: text('custom_audio_file_name'),
+    customAudioUploadedBy: integer('custom_audio_uploaded_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    sortOrder: integer('sort_order').notNull().default(100),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_audio_dict_mode_order').on(table.mode, table.sortOrder),
+    index('idx_audio_dict_org').on(table.organizationId),
+  ]
+);
+
+// 32. audio_dictation_attempts (Student Dictation & Listening Submissions)
+export const audioDictationAttempts = pgTable(
+  'audio_dictation_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    itemId: integer('item_id')
+      .notNull()
+      .references(() => audioDictationItems.id, { onDelete: 'cascade' }),
+    mode: text('mode').notNull().default('dictation'),
+    submittedText: text('submitted_text'),
+    submittedAnswersJson: jsonb('submitted_answers_json')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    accuracyPercent: integer('accuracy_percent').notNull().default(0),
+    listenCount: integer('listen_count').notNull().default(1),
+    errorSummaryJson: jsonb('error_summary_json')
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_audio_attempts_student').on(table.studentId, table.createdAt),
+    index('idx_audio_attempts_item').on(table.itemId),
+  ]
+);
+
+// 33. writing_prompts (Stage 2: Arabic Writing Studio Prompts & Paragraph Scaffolds)
+export const writingPrompts = pgTable(
+  'writing_prompts',
+  {
+    id: serial('id').primaryKey(),
+    promptCode: text('prompt_code').notNull().unique(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    title: text('title').notNull(),
+    genre: text('genre').notNull().default('informative'), // informative | persuasive | descriptive | narrative | functional
+    genreLabelAr: text('genre_label_ar').notNull().default('كتابة وظيفية وتفسيرية'),
+    gradeBand: text('grade_band').notNull().default('4-6'),
+    difficultyLevel: integer('difficulty_level').notNull().default(2),
+    targetSkillCode: text('target_skill_code').notNull().default('WR-01'),
+    instructions: text('instructions').notNull(),
+    scaffoldJson: jsonb('scaffold_json')
+      .$type<
+        Array<{
+          slotTitleAr: string;
+          hintAr: string;
+          starterAr: string;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    minWords: integer('min_words').notNull().default(45),
+    maxWords: integer('max_words').notNull().default(180),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    sortOrder: integer('sort_order').notNull().default(100),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_writing_prompts_org').on(table.organizationId),
+    index('idx_writing_prompts_order').on(table.sortOrder),
+  ]
+);
+
+// 34. writing_submissions (Stage 2: Student Writing Drafts, Preliminary 5-Criterion Rubric, Teacher Approval)
+export const writingSubmissions = pgTable(
+  'writing_submissions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    promptId: integer('prompt_id')
+      .notNull()
+      .references(() => writingPrompts.id, { onDelete: 'cascade' }),
+    draftText: text('draft_text').notNull(),
+    wordCount: integer('word_count').notNull().default(0),
+    localMetricsJson: jsonb('local_metrics_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    aiRubricJson: jsonb('ai_rubric_json').$type<Record<string, unknown> | null>(),
+    aiPreliminaryScore: integer('ai_preliminary_score'),
+    aiStatus: text('ai_status').notNull().default('completed'), // completed | unavailable
+    aiErrorAr: text('ai_error_ar'),
+    status: text('status').notNull().default('pending_teacher_review'), // pending_teacher_review | approved | needs_revision
+    teacherRubricScoresJson: jsonb('teacher_rubric_scores_json').$type<Record<string, number> | null>(),
+    finalApprovedScore: integer('final_approved_score'),
+    teacherFeedbackAr: text('teacher_feedback_ar'),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_writing_sub_student').on(table.studentId, table.createdAt),
+    index('idx_writing_sub_org_status').on(table.organizationId, table.status),
+  ]
+);
+
+// 35. reading_passages (Stage 2: Progressive Tashkeel Passages, Contextual Glossary & Evidence Questions)
+export const readingPassages = pgTable(
+  'reading_passages',
+  {
+    id: serial('id').primaryKey(),
+    passageCode: text('passage_code').notNull().unique(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    title: text('title').notNull(),
+    categoryAr: text('category_ar').notNull().default('نص معلوماتي'),
+    gradeBand: text('grade_band').notNull().default('4-6'),
+    difficultyLevel: integer('difficulty_level').notNull().default(2),
+    targetSkillCode: text('target_skill_code').notNull().default('RD-01'),
+    sentencesJson: jsonb('sentences_json')
+      .$type<Array<{ id: string; vocalizedText: string }>>()
+      .notNull()
+      .default([]),
+    glossaryJson: jsonb('glossary_json')
+      .$type<
+        Array<{
+          term: string;
+          meaningAr: string;
+          rootAr?: string;
+          exampleAr?: string;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    questionsJson: jsonb('questions_json')
+      .$type<
+        Array<{
+          id: string;
+          kind: 'literal' | 'inferential' | 'evidence_highlight';
+          prompt: string;
+          options?: Array<{ key: string; text: string }>;
+          correctKey?: string;
+          expectedSentenceIds?: string[];
+          explanation: string;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    wordCount: integer('word_count').notNull().default(0),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    sortOrder: integer('sort_order').notNull().default(100),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_reading_passages_org').on(table.organizationId),
+    index('idx_reading_passages_order').on(table.sortOrder),
+  ]
+);
+
+// 36. reading_annotation_attempts (Stage 2: Student Reading Comprehension & Highlighted Evidence Attempts)
+export const readingAnnotationAttempts = pgTable(
+  'reading_annotation_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    passageId: integer('passage_id')
+      .notNull()
+      .references(() => readingPassages.id, { onDelete: 'cascade' }),
+    tashkeelMode: text('tashkeel_mode').notNull().default('full'), // full | partial | none
+    readingSeconds: integer('reading_seconds').notNull().default(30),
+    readingWpm: integer('reading_wpm').notNull().default(60),
+    submittedMcqJson: jsonb('submitted_mcq_json')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    submittedEvidenceJson: jsonb('submitted_evidence_json')
+      .$type<Record<string, string[]>>()
+      .notNull()
+      .default({}),
+    accuracyPercent: integer('accuracy_percent').notNull().default(0),
+    correctCount: integer('correct_count').notNull().default(0),
+    totalQuestions: integer('total_questions').notNull().default(0),
+    resultsJson: jsonb('results_json')
+      .$type<Record<string, unknown>[]>()
+      .notNull()
+      .default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_reading_attempts_student').on(table.studentId, table.createdAt),
+    index('idx_reading_attempts_passage').on(table.passageId),
+  ]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

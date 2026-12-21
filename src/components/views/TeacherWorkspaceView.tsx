@@ -37,9 +37,10 @@ import { RemediationModal } from '../teacher/RemediationModal.tsx';
 import { StudentDiagnosticDrawer } from '../teacher/StudentDiagnosticDrawer.tsx';
 import { DifferentiatedGroupingPanel } from '../teacher/DifferentiatedGroupingPanel.tsx';
 import { ExamBlueprintBuilderPanel } from '../teacher/ExamBlueprintBuilderPanel.tsx';
+import { WritingReviewPanel } from '../teacher/WritingReviewPanel.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
-type TeacherTab = 'overview' | 'assignments' | 'intervention' | 'exams';
+type TeacherTab = 'overview' | 'assignments' | 'intervention' | 'writing_review' | 'exams';
 type InterventionSubTab = 'differentiated' | 'plans';
 
 interface TeacherWorkspaceViewProps {
@@ -466,18 +467,18 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
 
           {hasClassrooms && (
             <>
-              {/* 4 Balanced Workspace Tabs */}
+              {/* 5 Balanced Workspace Tabs */}
               <div
                 role="tablist"
                 aria-label="أقسام لوحة المعلم"
-                className="grid grid-cols-2 lg:grid-cols-4 gap-2"
+                className="grid grid-cols-2 lg:grid-cols-5 gap-2"
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'overview'}
                   onClick={() => setActiveTab('overview')}
-                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     activeTab === 'overview'
                       ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -490,7 +491,7 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                   role="tab"
                   aria-selected={activeTab === 'assignments'}
                   onClick={() => setActiveTab('assignments')}
-                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     activeTab === 'assignments'
                       ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -503,26 +504,39 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                   role="tab"
                   aria-selected={activeTab === 'intervention'}
                   onClick={() => setActiveTab('intervention')}
-                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     activeTab === 'intervention'
                       ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  التدخل والتجميع العلاجي ({remediationPlans.length})
+                  التدخل والعلاج ({remediationPlans.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'writing_review'}
+                  onClick={() => setActiveTab('writing_review')}
+                  className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === 'writing_review'
+                      ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  اعتماد الكتابة
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'exams'}
                   onClick={() => setActiveTab('exams')}
-                  className={`px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl border transition-colors whitespace-nowrap cursor-pointer ${
                     activeTab === 'exams'
                       ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
                       : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                   }`}
                 >
-                  مولّد الاختبارات والمواصفات
+                  مولّد الاختبارات
                 </button>
               </div>
 
@@ -1196,7 +1210,12 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                 </div>
               )}
 
-              {/* TAB 4: TABLE-OF-SPECIFICATIONS EXAM BLUEPRINT BUILDER */}
+              {/* TAB 4: WRITING RUBRIC REVIEW & TEACHER APPROVAL */}
+              {activeTab === 'writing_review' && (
+                <WritingReviewPanel organizationId={activeOrgId} />
+              )}
+
+              {/* TAB 5: TABLE-OF-SPECIFICATIONS EXAM BLUEPRINT BUILDER */}
               {activeTab === 'exams' && (
                 <ExamBlueprintBuilderPanel
                   organizationId={activeOrgId}

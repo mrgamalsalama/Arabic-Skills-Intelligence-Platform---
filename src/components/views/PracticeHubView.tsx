@@ -7,6 +7,9 @@ import {
   ChevronUp,
   ClipboardList,
   Compass,
+  FilePenLine,
+  GitBranch,
+  Headphones,
   Layers,
   Play,
   ShieldCheck,
@@ -36,6 +39,10 @@ import { InteractiveSentenceLab } from '../competitive/InteractiveSentenceLab.ts
 import { SpacedRepetitionPanel } from '../competitive/SpacedRepetitionPanel.tsx';
 import { MasteryCertificatesPanel } from '../competitive/MasteryCertificatesPanel.tsx';
 import { WeeklyMasteryChallengePanel } from '../competitive/WeeklyMasteryChallengePanel.tsx';
+import { ListeningDictationStudio } from '../labs/ListeningDictationStudio.tsx';
+import { AdaptiveDiagnosticPanel } from '../labs/AdaptiveDiagnosticPanel.tsx';
+import { ArabicWritingStudio } from '../labs/ArabicWritingStudio.tsx';
+import { InteractiveReadingLab } from '../labs/InteractiveReadingLab.tsx';
 
 type PracticeMainTab = 'units' | 'sentence_lab' | 'review_diag' | 'achievements';
 
@@ -49,7 +56,12 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   const [dashboard, setDashboard] = useState<PracticeDashboardDto | null>(null);
   const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
   const [activeTab, setActiveTab] = useState<PracticeMainTab>('units');
-  const [reviewSubTab, setReviewSubTab] = useState<'spaced_rep' | 'diagnostic'>('spaced_rep');
+  const [arabicLabSubTab, setArabicLabSubTab] = useState<
+    'audio_dictation' | 'writing_studio' | 'reading_lab' | 'sentence'
+  >('audio_dictation');
+  const [reviewSubTab, setReviewSubTab] = useState<
+    'adaptive_diag' | 'spaced_rep' | 'diagnostic'
+  >('adaptive_diag');
   const [achievementSubTab, setAchievementSubTab] = useState<'weekly_challenge' | 'certificates'>(
     'weekly_challenge'
   );
@@ -81,8 +93,8 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
     try {
       const overview = await apiClient.getMasterySuiteOverview(activeOrgId);
       setSuiteOverview(overview);
-      if (overview.spacedRepetition.dueNowCount === 0 && overview.diagnostics.length === 0) {
-        setReviewSubTab('diagnostic');
+      if (overview.spacedRepetition.dueNowCount > 0) {
+        setReviewSubTab('spaced_rep');
       }
     } catch {
       // Non-blocking: core practice dashboard remains available
@@ -233,11 +245,9 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
             },
             {
               id: 'sentence_lab' as const,
-              label: 'مختبر الإعراب البصري',
+              label: 'المختبرات العربية',
               icon: Layers,
-              meta: suiteOverview
-                ? `${suiteOverview.sentenceLab.roleSolvedCount}/${suiteOverview.sentenceLab.totalExercises}`
-                : null,
+              meta: '٤ مختبرات تفاعلية',
             },
             {
               id: 'review_diag' as const,
@@ -298,23 +308,119 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
         </div>
       )}
 
-      {/* TAB 2: VISUAL SENTENCE LAB */}
-      {activeTab === 'sentence_lab' && suiteOverview ? (
-        <InteractiveSentenceLab
-          organizationId={activeOrgId}
-          sentenceLab={suiteOverview.sentenceLab}
-          onRefreshOverview={() => {
-            void loadSuiteOverview();
-          }}
-        />
-      ) : /* TAB 3: DIAGNOSTIC & SPACED REPETITION (Unified with clean 2-option toggle) */
-      activeTab === 'review_diag' && suiteOverview ? (
+      {/* TAB 2: UNIFIED ARABIC LABS HUB (4 LIVE LABS + STAGE 3 ROADMAP) */}
+      {activeTab === 'sentence_lab' ? (
         <div className="space-y-5">
-          <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setArabicLabSubTab('audio_dictation')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'audio_dictation'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>الاستماع والإملاء الصوتي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setArabicLabSubTab('writing_studio')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'writing_studio'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <FilePenLine className="w-3.5 h-3.5" />
+                <span>ورشة الكتابة والتعبير</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setArabicLabSubTab('reading_lab')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'reading_lab'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>قارئ الفهم القرائي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setArabicLabSubTab('sentence')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'sentence'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>
+                  مختبر الجملة والإعراب
+                  {suiteOverview
+                    ? ` (${suiteOverview.sentenceLab.roleSolvedCount}/${suiteOverview.sentenceLab.totalExercises})`
+                    : ''}
+                </span>
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-500">
+              المرحلة ٣ القادمة: مختبر الجذور والميزان الصرفي
+            </div>
+          </div>
+
+          {arabicLabSubTab === 'audio_dictation' ? (
+            <ListeningDictationStudio
+              organizationId={activeOrgId}
+              onLaunchSkillPractice={(skillId, sessionType) => {
+                void handleStartSession(skillId, sessionType);
+              }}
+            />
+          ) : arabicLabSubTab === 'writing_studio' ? (
+            <ArabicWritingStudio organizationId={activeOrgId} />
+          ) : arabicLabSubTab === 'reading_lab' ? (
+            <InteractiveReadingLab
+              organizationId={activeOrgId}
+              onLaunchSkillPractice={(skillId, sessionType) => {
+                void handleStartSession(skillId, sessionType);
+              }}
+            />
+          ) : suiteOverview ? (
+            <InteractiveSentenceLab
+              organizationId={activeOrgId}
+              sentenceLab={suiteOverview.sentenceLab}
+              onRefreshOverview={() => {
+                void loadSuiteOverview();
+              }}
+            />
+          ) : (
+            <div className="h-48 bg-white border border-slate-200 rounded-2xl animate-pulse" />
+          )}
+        </div>
+      ) : /* TAB 3: ADAPTIVE DIAGNOSTIC, QUICK PLACEMENT & SPACED REPETITION */
+      activeTab === 'review_diag' ? (
+        <div className="space-y-5">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setReviewSubTab('adaptive_diag')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                reviewSubTab === 'adaptive_diag'
+                  ? 'bg-[#0F5C5C] text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>التشخيص التكيفي الجذري</span>
+            </button>
             <button
               type="button"
               onClick={() => setReviewSubTab('spaced_rep')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 reviewSubTab === 'spaced_rep'
                   ? 'bg-[#0F5C5C] text-white'
                   : 'text-slate-600 hover:bg-slate-50'
@@ -329,7 +435,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
             <button
               type="button"
               onClick={() => setReviewSubTab('diagnostic')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                 reviewSubTab === 'diagnostic'
                   ? 'bg-[#0F5C5C] text-white'
                   : 'text-slate-600 hover:bg-slate-50'
@@ -340,7 +446,18 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
             </button>
           </div>
 
-          {reviewSubTab === 'spaced_rep' ? (
+          {reviewSubTab === 'adaptive_diag' ? (
+            <AdaptiveDiagnosticPanel
+              organizationId={activeOrgId}
+              subjects={subjects}
+              onRefreshOverview={() => {
+                void loadDashboard();
+              }}
+              onStartRecommendedSkill={(skillId, sessionType) => {
+                void handleStartSession(skillId, sessionType);
+              }}
+            />
+          ) : reviewSubTab === 'spaced_rep' && suiteOverview ? (
             <SpacedRepetitionPanel
               organizationId={activeOrgId}
               spacedRepetition={suiteOverview.spacedRepetition}
@@ -348,7 +465,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 void loadSuiteOverview();
               }}
             />
-          ) : (
+          ) : suiteOverview ? (
             <DiagnosticPlacementPanel
               organizationId={activeOrgId}
               diagnostics={suiteOverview.diagnostics}
@@ -359,6 +476,8 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 void handleStartSession(skillId, sessionType);
               }}
             />
+          ) : (
+            <div className="h-48 bg-white border border-slate-200 rounded-2xl animate-pulse" />
           )}
         </div>
       ) : /* TAB 4: ACHIEVEMENTS & WEEKLY CHALLENGE (Unified with clean 2-option toggle) */

@@ -135,3 +135,86 @@ export async function generateGeminiJson<T = unknown>(input: {
     modelName: AI_TUTOR_MODEL,
   };
 }
+
+export const ARABIC_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+
+let cachedAudioClient: GoogleGenAI | null = null;
+let cachedAudioKey: string | undefined;
+
+function getAudioGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  if (!cachedAudioClient || cachedAudioKey !== apiKey) {
+    cachedAudioClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    cachedAudioKey = apiKey;
+  }
+  return cachedAudioClient;
+}
+
+/**
+ * Generates Modern Standard Arabic (Fusha) vocalized speech as a complete WAV file
+ * via Gemini 3.8 Flash Lite TTS on v1beta. Strictly server-side.
+ */
+export async function generateArabicSpeechWav(text: string): Promise<{
+  base64Wav: string;
+  mimeType: string;
+  modelName: string;
+}> {
+  const cleaned = text.trim();
+  if (!cleaned) {
+    throw new Error('النص المطلوب قراءته صوتيًا فارغ.');
+  }
+
+  const audioAi = getAudioGeminiClient();
+
+  const interaction = await withGeminiRetry(() =>
+    audioAi.interactions.create({
+      model: ARABIC_TTS_MODEL,
+      input: [
+        {
+          type: 'text',
+          text: cleaned,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style:
+                'Clear, articulate Modern Standard Arabic teacher reading calmly and distinctly with accurate classical diacritics for dictation and listening comprehension',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: 'ar-XA',
+            voice: 'Kore',
+          },
+        ],
+      },
+      store: false,
+    })
+  );
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error('لم تُرجع خدمة النطق الصوتي ملفًا صوتيًا صالحًا. يرجى إعادة المحاولة.');
+  }
+
+  return {
+    base64Wav: audio.data,
+    mimeType: audio.mime_type || 'audio/wav',
+    modelName: ARABIC_TTS_MODEL,
+  };
+}
+

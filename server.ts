@@ -15,7 +15,10 @@ async function startServer() {
   app.set('trust proxy', 1);
   const defaultJsonParser = express.json({ limit: '1mb' });
   app.use((req, res, next) => {
-    if (req.path === '/api/questions/import-qti') {
+    if (
+      req.path === '/api/questions/import-qti' ||
+      /^\/api\/stage1\/audio-lab\/items\/\d+\/custom-audio$/.test(req.path)
+    ) {
       return next();
     }
     return defaultJsonParser(req, res, next);

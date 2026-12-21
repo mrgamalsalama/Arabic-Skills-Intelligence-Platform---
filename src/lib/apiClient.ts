@@ -1199,6 +1199,278 @@ export const apiClient = {
     apiRequest<ParentWeeklyDigestApiClientDto>(
       `/api/organizations/${orgId}/parent/weekly-digest/${studentId}`
     ),
+
+  // ============================================================
+  // Stage 1: Adaptive Diagnostic (DAG Root-Cause) & Listening/Dictation Studio
+  // ============================================================
+  startAdaptiveDiagnostic: (input: {
+    organizationId?: number | null;
+    subjectCode?: string | null;
+    maxQuestions?: number;
+  }) =>
+    apiRequest<AdaptiveDiagnosticStartClientDto>('/api/stage1/adaptive-diagnostics/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        subjectCode: input.subjectCode ?? undefined,
+        maxQuestions: input.maxQuestions ?? 8,
+      }),
+    }),
+
+  answerAdaptiveDiagnostic: (
+    sessionId: number,
+    submittedAnswer: Record<string, unknown>
+  ) =>
+    apiRequest<AdaptiveDiagnosticAnswerClientDto>(
+      `/api/stage1/adaptive-diagnostics/${sessionId}/answer`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ submittedAnswer }),
+      }
+    ),
+
+  getAdaptiveDiagnosticHistory: (params?: {
+    organizationId?: number | null;
+    studentId?: number | null;
+    studentProfileId?: number | null;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.studentId) qs.set('studentId', String(params.studentId));
+    if (params?.studentProfileId) qs.set('studentProfileId', String(params.studentProfileId));
+    const q = qs.toString();
+    return apiRequest<{ sessions: AdaptiveDiagnosticHistoryItemClientDto[] }>(
+      `/api/stage1/adaptive-diagnostics/history${q ? `?${q}` : ''}`
+    );
+  },
+
+  listAudioLabItems: (params?: {
+    organizationId?: number | null;
+    mode?: 'all' | 'dictation' | 'listening';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.mode) qs.set('mode', params.mode);
+    const q = qs.toString();
+    return apiRequest<{ items: AudioLabItemClientDto[]; canManageAudio: boolean }>(
+      `/api/stage1/audio-lab/items${q ? `?${q}` : ''}`
+    );
+  },
+
+  getAudioLabItemAudio: (
+    itemId: number,
+    params?: { organizationId?: number | null; refreshTts?: boolean }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.refreshTts) qs.set('refreshTts', '1');
+    const q = qs.toString();
+    return apiRequest<{
+      source: 'teacher_recording' | 'tts_cached' | 'tts_generated';
+      mimeType: string;
+      base64Data: string;
+      fileName: string;
+    }>(`/api/stage1/audio-lab/items/${itemId}/audio${q ? `?${q}` : ''}`);
+  },
+
+  submitAudioLabAttempt: (
+    itemId: number,
+    input: {
+      organizationId?: number | null;
+      submittedText?: string;
+      submittedAnswers?: Record<string, string>;
+      listenCount?: number;
+    }
+  ) =>
+    apiRequest<AudioLabSubmitResultClientDto>(`/api/stage1/audio-lab/items/${itemId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        submittedText: input.submittedText,
+        submittedAnswers: input.submittedAnswers,
+        listenCount: input.listenCount ?? 1,
+      }),
+    }),
+
+  createAudioLabItem: (input: {
+    organizationId?: number | null;
+    mode: 'dictation' | 'listening';
+    title: string;
+    difficultyLevel: 1 | 2 | 3;
+    gradeBand: string;
+    targetSkillCode: string;
+    vocalizedText: string;
+    maxReplays: number;
+    focusRuleAr: string;
+    comprehensionQuestions?: Array<{
+      id: string;
+      prompt: string;
+      options: Array<{ key: string; text: string }>;
+      correctKey: string;
+      explanation: string;
+    }>;
+  }) =>
+    apiRequest<{ item: { id: number; itemCode: string } }>('/api/stage1/audio-lab/items', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        organizationId: input.organizationId ?? undefined,
+      }),
+    }),
+
+  uploadAudioLabCustomRecording: (
+    itemId: number,
+    input: {
+      organizationId?: number | null;
+      mimeType: string;
+      base64Data: string;
+      fileName: string;
+    }
+  ) =>
+    apiRequest<{ itemId: number; mimeType: string; fileName: string; byteSize: number }>(
+      `/api/stage1/audio-lab/items/${itemId}/custom-audio`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: input.organizationId ?? undefined,
+          mimeType: input.mimeType,
+          base64Data: input.base64Data,
+          fileName: input.fileName,
+        }),
+      }
+    ),
+
+  clearAudioLabCustomRecording: (itemId: number, organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ cleared: boolean }>(
+      `/api/stage1/audio-lab/items/${itemId}/custom-audio${qs}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  // ============================================================
+  // Stage 2: Arabic Writing Studio (5-Criterion Rubric + Teacher Approval)
+  //          & Interactive Reading Lab (Progressive Tashkeel + Evidence Highlight)
+  // ============================================================
+  listWritingPrompts: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ prompts: WritingPromptClientDto[]; canManagePrompts: boolean }>(
+      `/api/stage2/writing/prompts${qs}`
+    );
+  },
+
+  createWritingPrompt: (input: {
+    organizationId?: number | null;
+    title: string;
+    genre: 'informative' | 'persuasive' | 'descriptive' | 'narrative' | 'functional';
+    genreLabelAr: string;
+    gradeBand: string;
+    difficultyLevel: number;
+    targetSkillCode: string;
+    instructions: string;
+    scaffold: Array<{ slotTitleAr: string; hintAr: string; starterAr: string }>;
+    minWords: number;
+    maxWords: number;
+  }) =>
+    apiRequest<{ prompt: { id: number; promptCode: string; title: string } }>(
+      '/api/stage2/writing/prompts',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          organizationId: input.organizationId ?? undefined,
+        }),
+      }
+    ),
+
+  submitWritingDraft: (input: {
+    organizationId?: number | null;
+    promptId: number;
+    draftText: string;
+  }) =>
+    apiRequest<{ submission: WritingSubmissionClientDto }>('/api/stage2/writing/submissions', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? undefined,
+        promptId: input.promptId,
+        draftText: input.draftText,
+      }),
+    }),
+
+  retryWritingAiRubric: (submissionId: number, organizationId?: number | null) =>
+    apiRequest<{
+      submissionId: number;
+      aiRubric: WritingRubricEvaluationClientDto;
+      aiPreliminaryScore: number;
+    }>(`/api/stage2/writing/submissions/${submissionId}/retry-ai`, {
+      method: 'POST',
+      body: JSON.stringify({ organizationId: organizationId ?? undefined }),
+    }),
+
+  listMyWritingSubmissions: () =>
+    apiRequest<{ submissions: WritingSubmissionClientDto[] }>(
+      '/api/stage2/writing/submissions/mine'
+    ),
+
+  listWritingReviewQueue: (
+    organizationId: number,
+    status: 'all' | 'pending_teacher_review' | 'approved' | 'needs_revision' = 'all'
+  ) =>
+    apiRequest<{ submissions: TeacherWritingReviewItemClientDto[] }>(
+      `/api/stage2/writing/submissions/review-queue?organizationId=${organizationId}&status=${status}`
+    ),
+
+  reviewWritingSubmission: (
+    submissionId: number,
+    input: {
+      organizationId: number;
+      criteriaScores: Record<string, number>;
+      teacherFeedbackAr: string;
+      decision: 'approved' | 'needs_revision';
+    }
+  ) =>
+    apiRequest<{
+      review: {
+        submissionId: number;
+        status: 'approved' | 'needs_revision';
+        teacherRubricScores: Record<string, number>;
+        finalApprovedScore: number;
+        bandAr: string;
+        teacherFeedbackAr: string;
+        reviewedAt: string;
+      };
+    }>(`/api/stage2/writing/submissions/${submissionId}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  listReadingPassages: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ passages: ReadingPassageClientDto[]; canManagePassages: boolean }>(
+      `/api/stage2/reading/passages${qs}`
+    );
+  },
+
+  submitReadingAttempt: (
+    passageId: number,
+    input: {
+      organizationId?: number | null;
+      tashkeelMode: 'full' | 'partial' | 'none';
+      readingSeconds: number;
+      submittedMcqAnswers: Record<string, string>;
+      submittedEvidenceByQuestion: Record<string, string[]>;
+    }
+  ) =>
+    apiRequest<ReadingAttemptResultClientDto>(
+      `/api/stage2/reading/passages/${passageId}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          organizationId: input.organizationId ?? undefined,
+        }),
+      }
+    ),
 };
 
 export interface DiagnosticSkillResultClientDto {
@@ -1516,5 +1788,260 @@ export interface ParentWeeklyDigestApiClientDto {
   organizationName: string;
   digest: ParentWeeklyDigestDto;
 }
+
+export interface AdaptiveDiagnosticSkillRefDto {
+  id: number;
+  skillCode: string;
+  title: string;
+  subjectCode: string;
+  subjectNameAr: string;
+}
+
+export interface AdaptiveDiagnosticStartClientDto {
+  sessionId: number;
+  status: 'in_progress' | 'completed';
+  subjectCodeFilter: string | null;
+  maxQuestions: number;
+  stepNumber: number;
+  currentSkill: AdaptiveDiagnosticSkillRefDto;
+  probeReason: 'initial' | 'escalate' | 'root_cause_backtrack' | 'breadth';
+  depth: number;
+  question: StudentSafeQuestionPayload;
+}
+
+export interface AdaptiveDiagnosticAnswerClientDto {
+  completed: boolean;
+  lastEvaluation: {
+    isCorrect: boolean;
+    feedbackAr: string;
+    explanation: string;
+    skillTitle: string;
+    probeReason: 'initial' | 'escalate' | 'root_cause_backtrack' | 'breadth';
+  };
+  nextStep?: {
+    stepNumber: number;
+    maxQuestions: number;
+    probeReason: 'initial' | 'escalate' | 'root_cause_backtrack' | 'breadth';
+    depth: number;
+    currentSkill: AdaptiveDiagnosticSkillRefDto;
+    question: StudentSafeQuestionPayload;
+  };
+  report?: import('../shared/adaptiveDiagnostic.ts').AdaptiveDiagnosticReportDto;
+}
+
+export interface AdaptiveDiagnosticHistoryItemClientDto {
+  id: number;
+  subjectCodeFilter: string | null;
+  overallAccuracyPercent: number;
+  rootGapsCount: number;
+  completedAt: string;
+  report: import('../shared/adaptiveDiagnostic.ts').AdaptiveDiagnosticReportDto | null;
+}
+
+export interface AudioLabItemClientDto {
+  id: number;
+  itemCode: string;
+  mode: 'dictation' | 'listening';
+  title: string;
+  difficultyLevel: number;
+  gradeBand: string;
+  targetSkillCode: string;
+  targetSkillId: number | null;
+  targetSkillTitle: string;
+  vocalizedTextPreview: string | null;
+  maxReplays: number;
+  focusRuleAr: string;
+  comprehensionQuestions: Array<{
+    id: string;
+    prompt: string;
+    options: Array<{ key: string; text: string }>;
+  }>;
+  audioSource: 'teacher_recording' | 'tts_cached' | 'tts_on_demand';
+  customAudioFileName: string | null;
+  bestAccuracy: number | null;
+  attemptsCount: number;
+}
+
+export type AudioLabSubmitResultClientDto =
+  | {
+      mode: 'dictation';
+      accuracyPercent: number;
+      matchedWordsCount: number;
+      totalExpectedWords: number;
+      vocalizedText: string;
+      focusRuleAr: string;
+      encouragingFeedbackAr: string;
+      tokens: import('../shared/arabicDictation.ts').DictationTokenDiff[];
+      errorSummary: Array<
+        import('../shared/arabicDictation.ts').DictationErrorSummaryItem & {
+          recommendedSkillId: number | null;
+          recommendedSkillTitle: string;
+        }
+      >;
+    }
+  | {
+      mode: 'listening';
+      accuracyPercent: number;
+      correctCount: number;
+      totalQuestions: number;
+      vocalizedText: string;
+      focusRuleAr: string;
+      questionResults: Array<{
+        id: string;
+        prompt: string;
+        selectedKey: string;
+        correctKey: string;
+        isCorrect: boolean;
+        explanation: string;
+      }>;
+      recommendedSkillId: number | null;
+      recommendedSkillTitle: string;
+    };
+
+// ============================================================
+// Stage 2 Client DTOs: Writing Studio & Interactive Reading Lab
+// ============================================================
+
+export interface WritingRubricEvaluationClientDto {
+  criteria: Array<{
+    key:
+      | 'ideas_relevance'
+      | 'organization_cohesion'
+      | 'grammar_accuracy'
+      | 'spelling_punctuation'
+      | 'vocabulary_style';
+    score: number;
+    maxScore: number;
+    commentAr: string;
+  }>;
+  totalScore: number;
+  overallSummaryAr: string;
+  strengthsAr: string[];
+  improvementTipsAr: string[];
+  nextSkillRecommendationAr: string;
+}
+
+export interface WritingLocalMetricsClientDto {
+  wordCount: number;
+  sentenceCount: number;
+  paragraphCount: number;
+  uniqueWordCount: number;
+  lexicalDiversityPercent: number;
+  connectorsCount: number;
+  connectorGroups: Array<{ categoryAr: string; found: string[] }>;
+  punctuationMarksCount: number;
+  hasTerminalPunctuation: boolean;
+  hasCommas: boolean;
+  wordCountStatus: 'too_short' | 'on_target' | 'above_target';
+  orthographicFlags: Array<{
+    foundToken: string;
+    suggestionAr: string;
+    ruleAr: string;
+  }>;
+  readinessNotesAr: string[];
+}
+
+export interface WritingPromptClientDto {
+  id: number;
+  promptCode: string;
+  title: string;
+  genre: 'informative' | 'persuasive' | 'descriptive' | 'narrative' | 'functional';
+  genreLabelAr: string;
+  gradeBand: string;
+  difficultyLevel: number;
+  targetSkillCode: string;
+  instructions: string;
+  scaffold: Array<{ slotTitleAr: string; hintAr: string; starterAr: string }>;
+  minWords: number;
+  maxWords: number;
+  isCustomOrgPrompt: boolean;
+  latestSubmission: {
+    id: number;
+    status: 'pending_teacher_review' | 'approved' | 'needs_revision';
+    aiPreliminaryScore: number | null;
+    finalApprovedScore: number | null;
+    createdAt: string;
+  } | null;
+}
+
+export interface WritingSubmissionClientDto {
+  id: number;
+  promptId: number;
+  promptTitle: string;
+  genreLabelAr?: string;
+  targetSkillCode: string;
+  draftText: string;
+  wordCount: number;
+  localMetrics: WritingLocalMetricsClientDto;
+  aiRubric: WritingRubricEvaluationClientDto | null;
+  aiPreliminaryScore: number | null;
+  aiStatus: 'completed' | 'unavailable';
+  aiErrorAr: string | null;
+  status: 'pending_teacher_review' | 'approved' | 'needs_revision';
+  teacherRubricScores: Record<string, number> | null;
+  finalApprovedScore: number | null;
+  teacherFeedbackAr: string | null;
+  reviewerName?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+}
+
+export interface TeacherWritingReviewItemClientDto extends WritingSubmissionClientDto {
+  studentId: number;
+  studentName: string;
+  studentEmail: string;
+}
+
+export interface ReadingPassageClientDto {
+  id: number;
+  passageCode: string;
+  title: string;
+  categoryAr: string;
+  gradeBand: string;
+  difficultyLevel: number;
+  targetSkillCode: string;
+  wordCount: number;
+  sentences: Array<{ id: string; vocalizedText: string }>;
+  glossary: Array<{
+    term: string;
+    meaningAr: string;
+    rootAr?: string;
+    exampleAr?: string;
+  }>;
+  questions: Array<{
+    id: string;
+    kind: 'literal' | 'inferential' | 'evidence_highlight';
+    prompt: string;
+    options?: Array<{ key: string; text: string }>;
+  }>;
+  bestAccuracy: number | null;
+  attemptsCount: number;
+  lastWpm: number | null;
+}
+
+export interface ReadingAttemptResultClientDto {
+  attemptId: number;
+  passageId: number;
+  tashkeelMode: 'full' | 'partial' | 'none';
+  evaluation: {
+    accuracyPercent: number;
+    correctCount: number;
+    totalQuestions: number;
+    readingWpm: number;
+    questionResults: Array<{
+      questionId: string;
+      kind: 'literal' | 'inferential' | 'evidence_highlight';
+      prompt: string;
+      isCorrect: boolean;
+      submittedAnswer: string | string[];
+      expectedAnswer: string | string[];
+      explanation: string;
+    }>;
+  };
+  recommendedSkillId: number | null;
+  recommendedSkillTitle: string;
+}
+
+
 
 
