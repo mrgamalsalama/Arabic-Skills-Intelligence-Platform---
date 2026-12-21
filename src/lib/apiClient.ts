@@ -25,6 +25,7 @@ import type {
   SuggestedInterventionGroup,
   WeeklyChallengeResult,
 } from '../shared/growthAndExams.ts';
+import type { RawSkillImportRow } from '../shared/skillsGraph.ts';
 import type {
   AdminSecurityStatusDto,
   AiFeedbackItemDto,
@@ -51,10 +52,12 @@ import type {
   QtiImportResponseDto,
   QuestionDto,
   QuestionsSummaryDto,
+  SkillBulkImportResponseDto,
   SkillDetailDto,
   SkillMasteryCriteria,
-  SkillSummaryDto,
   SkillsDomainSummaryDto,
+  SkillsGraphResponseDto,
+  SkillSummaryDto,
   SubjectDto,
   TeacherDashboardDto,
   TeacherRemediationPlanDto,
@@ -292,6 +295,19 @@ export const apiClient = {
   // Phase 2: Central Arabic Skills Map APIs
   getSkillsSummary: () =>
     apiRequest<{ summary: SkillsDomainSummaryDto }>('/api/skills/summary'),
+
+  getSkillsGraph: () =>
+    apiRequest<SkillsGraphResponseDto>('/api/skills/graph'),
+
+  bulkImportSkills: (input: {
+    rows: RawSkillImportRow[];
+    dryRun: boolean;
+    duplicateStrategy: 'skip' | 'update';
+  }) =>
+    apiRequest<SkillBulkImportResponseDto>('/api/skills/bulk-import', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   listSkills: (filters?: {
     subject?: string;

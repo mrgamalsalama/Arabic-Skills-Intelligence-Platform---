@@ -87,7 +87,7 @@ export const DIFFICULTY_LABELS: Record<number, string> = {
   5: 'إثرائي',
 };
 
-export const SKILL_CODE_REGEX = /^(RD|VC|GR|MO|SP|WR|RH|LC)-\d{2}-\d{2}$/;
+export const SKILL_CODE_REGEX = /^(RD|VC|GR|MO|SP|WR|RH|LC)-[A-Z0-9]{2,4}-\d{2}$/;
 
 export function isValidSkillCode(code: string): boolean {
   return SKILL_CODE_REGEX.test(code.trim().toUpperCase());

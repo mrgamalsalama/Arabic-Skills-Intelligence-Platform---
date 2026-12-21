@@ -21,6 +21,7 @@ import type { SkillDetailDto, SubjectDto } from '../../shared/types.ts';
 interface SkillEditorModalProps {
   subjects: SubjectDto[];
   existingSkill?: SkillDetailDto | null;
+  canDirectPublish?: boolean;
   onClose: () => void;
   onSaved: (skill: SkillDetailDto) => void;
 }
@@ -28,6 +29,7 @@ interface SkillEditorModalProps {
 export function SkillEditorModal({
   subjects,
   existingSkill,
+  canDirectPublish = true,
   onClose,
   onSaved,
 }: SkillEditorModalProps) {
@@ -52,7 +54,7 @@ export function SkillEditorModal({
     (existingSkill?.grammarTier as GrammarTier) ?? 'foundational'
   );
   const [publishStatus, setPublishStatus] = useState<PublishStatus>(
-    (existingSkill?.publishStatus as PublishStatus) ?? 'draft'
+    (existingSkill?.publishStatus as PublishStatus) ?? (canDirectPublish ? 'draft' : 'in_review')
   );
   const [objectivesText, setObjectivesText] = useState(
     existingSkill?.learningObjectives.join('\n') ?? ''
@@ -386,12 +388,20 @@ export function SkillEditorModal({
                   onChange={(e) => setPublishStatus(e.target.value as PublishStatus)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
-                  {PUBLISH_STATUSES.map((st) => (
+                  {(canDirectPublish
+                    ? PUBLISH_STATUSES
+                    : (['in_review', 'draft'] as readonly PublishStatus[])
+                  ).map((st) => (
                     <option key={st} value={st}>
                       {PUBLISH_STATUS_LABELS[st]}
                     </option>
                   ))}
                 </select>
+                {!canDirectPublish && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    تُرفع المهارة المقترحة للمراجعة التربوية قبل اعتمادها النهائي.
+                  </p>
+                )}
               </div>
             )}
 

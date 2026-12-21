@@ -167,6 +167,7 @@ export interface SkillSummaryDto {
   subjectCode: string;
   subjectNameAr: string;
   unitId?: number | null;
+  unitTitle?: string | null;
   unitOrder?: number | null;
   microSkillTag?: string | null;
   skillCode: string;
@@ -183,7 +184,58 @@ export interface SkillSummaryDto {
   prerequisiteCount: number;
   dependentCount: number;
   questionCount: number;
+  publishedQuestionCount?: number;
+  draftQuestionCount?: number;
+  readinessStatus?: 'ready' | 'needs_questions' | 'empty';
   updatedAt: string;
+}
+
+export interface SkillGraphEdgeDto {
+  skillId: number;
+  prerequisiteSkillId: number;
+  strength: 'required' | 'recommended';
+}
+
+export interface SkillsGraphReadinessSummaryDto {
+  total: number;
+  readyCount: number;
+  needsQuestionsCount: number;
+  emptyCount: number;
+  edgeCount: number;
+  orphanCount: number;
+}
+
+export interface SkillsGraphResponseDto {
+  skills: SkillSummaryDto[];
+  edges: SkillGraphEdgeDto[];
+  readinessSummary: SkillsGraphReadinessSummaryDto;
+}
+
+export interface SkillBulkImportRowResultDto {
+  rowNumber: number;
+  skillCode: string;
+  subjectCode: string;
+  title: string;
+  status: 'ready_create' | 'ready_update' | 'duplicate_skip' | 'invalid';
+  outcome?: 'created' | 'updated' | 'skipped' | 'failed';
+  errors: string[];
+  warnings: string[];
+}
+
+export interface SkillBulkImportResponseDto {
+  dryRun: boolean;
+  summary: {
+    totalRows: number;
+    readyToCreate: number;
+    readyToUpdate: number;
+    duplicatesSkipped: number;
+    invalidRows: number;
+    cycleErrors: number;
+    createdCount: number;
+    updatedCount: number;
+    prerequisitesLinkedCount: number;
+  };
+  rows: SkillBulkImportRowResultDto[];
 }
 
 export interface SkillDetailDto extends SkillSummaryDto {

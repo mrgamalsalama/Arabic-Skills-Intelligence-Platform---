@@ -5,6 +5,7 @@ import {
   questions,
   skillPrerequisites,
   skills,
+  skillUnits,
   subjects,
 } from '../db/schema.ts';
 import {
@@ -15,12 +16,21 @@ import {
   type PublishStatus,
   type TrackType,
 } from '../shared/skills.ts';
+import {
+  classifySkillReadiness,
+  validateSkillImportBatch,
+  type RawSkillImportRow,
+} from '../shared/skillsGraph.ts';
 import type {
   LinkedSkillRefDto,
+  SkillBulkImportResponseDto,
+  SkillBulkImportRowResultDto,
   SkillDetailDto,
+  SkillGraphEdgeDto,
   SkillMasteryCriteria,
-  SkillSummaryDto,
   SkillsDomainSummaryDto,
+  SkillsGraphResponseDto,
+  SkillSummaryDto,
 } from '../shared/types.ts';
 
 const DEFAULT_MASTERY_CRITERIA: SkillMasteryCriteria = {
@@ -101,9 +111,11 @@ export async function listSkills(filters: ListSkillsFilters): Promise<SkillSumma
       .select({
         skill: skills,
         subject: subjects,
+        unitTitle: skillUnits.title,
       })
       .from(skills)
       .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+      .leftJoin(skillUnits, eq(skills.unitId, skillUnits.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(asc(subjects.sortOrder), asc(skills.skillCode));
 
@@ -125,7 +137,8 @@ export async function listSkills(filters: ListSkillsFilters): Promise<SkillSumma
       db
         .select({
           skillId: questions.skillId,
-          count: sql<number>`count(*)::int`,
+          totalCount: sql<number>`count(*)::int`,
+          publishedCount: sql<number>`count(*) filter (where ${questions.reviewStatus} = 'approved' and ${questions.publishStatus} = 'published')::int`,
         })
         .from(questions)
         .groupBy(questions.skillId),
@@ -133,32 +146,48 @@ export async function listSkills(filters: ListSkillsFilters): Promise<SkillSumma
 
     const prereqMap = new Map(prereqCounts.map((r) => [r.skillId, r.count]));
     const depMap = new Map(depCounts.map((r) => [r.skillId, r.count]));
-    const qMap = new Map(qCounts.map((r) => [r.skillId, r.count]));
+    const qMap = new Map(
+      qCounts.map((r) => [
+        r.skillId,
+        {
+          total: r.totalCount,
+          published: r.publishedCount,
+          draft: Math.max(0, r.totalCount - r.publishedCount),
+        },
+      ])
+    );
 
-    return rows.map(({ skill, subject }) => ({
-      id: skill.id,
-      subjectId: skill.subjectId,
-      subjectCode: subject.code,
-      subjectNameAr: subject.nameAr,
-      unitId: skill.unitId ?? null,
-      unitOrder: skill.unitOrder ?? null,
-      microSkillTag: skill.microSkillTag ?? null,
-      skillCode: skill.skillCode,
-      title: skill.title,
-      description: skill.description,
-      minGrade: skill.minGrade,
-      maxGrade: skill.maxGrade,
-      cognitiveLevel: skill.cognitiveLevel,
-      difficultyLevels: skill.difficultyLevelsJson ?? [1, 2, 3],
-      trackType: skill.trackType,
-      grammarTier: skill.grammarTier,
-      publishStatus: skill.publishStatus,
-      version: skill.version,
-      prerequisiteCount: prereqMap.get(skill.id) ?? 0,
-      dependentCount: depMap.get(skill.id) ?? 0,
-      questionCount: qMap.get(skill.id) ?? 0,
-      updatedAt: skill.updatedAt.toISOString(),
-    }));
+    return rows.map(({ skill, subject, unitTitle }) => {
+      const qStats = qMap.get(skill.id) ?? { total: 0, published: 0, draft: 0 };
+      return {
+        id: skill.id,
+        subjectId: skill.subjectId,
+        subjectCode: subject.code,
+        subjectNameAr: subject.nameAr,
+        unitId: skill.unitId ?? null,
+        unitTitle: unitTitle ?? null,
+        unitOrder: skill.unitOrder ?? null,
+        microSkillTag: skill.microSkillTag ?? null,
+        skillCode: skill.skillCode,
+        title: skill.title,
+        description: skill.description,
+        minGrade: skill.minGrade,
+        maxGrade: skill.maxGrade,
+        cognitiveLevel: skill.cognitiveLevel,
+        difficultyLevels: skill.difficultyLevelsJson ?? [1, 2, 3],
+        trackType: skill.trackType,
+        grammarTier: skill.grammarTier,
+        publishStatus: skill.publishStatus,
+        version: skill.version,
+        prerequisiteCount: prereqMap.get(skill.id) ?? 0,
+        dependentCount: depMap.get(skill.id) ?? 0,
+        questionCount: qStats.total,
+        publishedQuestionCount: qStats.published,
+        draftQuestionCount: qStats.draft,
+        readinessStatus: classifySkillReadiness(qStats.published),
+        updatedAt: skill.updatedAt.toISOString(),
+      };
+    });
   } catch (error) {
     console.error('Failed to list skills:', error);
     throw new Error('تعذّر تحميل خريطة المهارات.', { cause: error });
@@ -174,14 +203,16 @@ export async function getSkillById(
       .select({
         skill: skills,
         subject: subjects,
+        unitTitle: skillUnits.title,
       })
       .from(skills)
       .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+      .leftJoin(skillUnits, eq(skills.unitId, skillUnits.id))
       .where(eq(skills.id, skillId))
       .limit(1);
 
     if (!rows[0]) return null;
-    const { skill, subject } = rows[0];
+    const { skill, subject, unitTitle } = rows[0];
 
     if (!includeUnpublished && skill.publishStatus !== 'published') {
       return null;
@@ -211,7 +242,10 @@ export async function getSkillById(
         .where(eq(skillPrerequisites.prerequisiteSkillId, skillId))
         .orderBy(asc(skills.skillCode)),
       db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({
+          totalCount: sql<number>`count(*)::int`,
+          publishedCount: sql<number>`count(*) filter (where ${questions.reviewStatus} = 'approved' and ${questions.publishStatus} = 'published')::int`,
+        })
         .from(questions)
         .where(eq(questions.skillId, skillId)),
     ]);
@@ -232,11 +266,18 @@ export async function getSkillById(
       strength: r.link.strength === 'recommended' ? 'recommended' : 'required',
     }));
 
+    const totalQuestions = qCountRows[0]?.totalCount ?? 0;
+    const publishedQuestions = qCountRows[0]?.publishedCount ?? 0;
+
     return {
       id: skill.id,
       subjectId: skill.subjectId,
       subjectCode: subject.code,
       subjectNameAr: subject.nameAr,
+      unitId: skill.unitId ?? null,
+      unitTitle: unitTitle ?? null,
+      unitOrder: skill.unitOrder ?? null,
+      microSkillTag: skill.microSkillTag ?? null,
       skillCode: skill.skillCode,
       title: skill.title,
       description: skill.description,
@@ -250,7 +291,10 @@ export async function getSkillById(
       version: skill.version,
       prerequisiteCount: prerequisites.length,
       dependentCount: dependents.length,
-      questionCount: qCountRows[0]?.count ?? 0,
+      questionCount: totalQuestions,
+      publishedQuestionCount: publishedQuestions,
+      draftQuestionCount: Math.max(0, totalQuestions - publishedQuestions),
+      readinessStatus: classifySkillReadiness(publishedQuestions),
       learningObjectives: skill.learningObjectivesJson ?? [],
       masteryCriteria: normalizeMasteryCriteria(skill.masteryCriteriaJson),
       commonErrors: skill.commonErrorsJson ?? [],
@@ -711,5 +755,291 @@ export async function removeSkillPrerequisite(params: {
   } catch (error) {
     console.error('Failed to remove skill prerequisite:', error);
     throw new Error('تعذّر إزالة المهارة السابقة.', { cause: error });
+  }
+}
+
+export async function getSkillsGraphData(
+  includeUnpublished: boolean
+): Promise<SkillsGraphResponseDto> {
+  try {
+    const [allVisibleSkills, rawEdges] = await Promise.all([
+      listSkills({ includeUnpublished }),
+      db
+        .select({
+          skillId: skillPrerequisites.skillId,
+          prerequisiteSkillId: skillPrerequisites.prerequisiteSkillId,
+          strength: skillPrerequisites.strength,
+        })
+        .from(skillPrerequisites),
+    ]);
+
+    const visibleIds = new Set(allVisibleSkills.map((s) => s.id));
+    const edges: SkillGraphEdgeDto[] = rawEdges
+      .filter((e) => visibleIds.has(e.skillId) && visibleIds.has(e.prerequisiteSkillId))
+      .map((e) => ({
+        skillId: e.skillId,
+        prerequisiteSkillId: e.prerequisiteSkillId,
+        strength: e.strength === 'recommended' ? 'recommended' : 'required',
+      }));
+
+    let readyCount = 0;
+    let needsQuestionsCount = 0;
+    let emptyCount = 0;
+    let orphanCount = 0;
+
+    for (const s of allVisibleSkills) {
+      if (s.readinessStatus === 'ready') readyCount += 1;
+      else if (s.readinessStatus === 'needs_questions') needsQuestionsCount += 1;
+      else emptyCount += 1;
+      if (s.prerequisiteCount === 0 && s.dependentCount === 0) {
+        orphanCount += 1;
+      }
+    }
+
+    return {
+      skills: allVisibleSkills,
+      edges,
+      readinessSummary: {
+        total: allVisibleSkills.length,
+        readyCount,
+        needsQuestionsCount,
+        emptyCount,
+        edgeCount: edges.length,
+        orphanCount,
+      },
+    };
+  } catch (error) {
+    console.error('Failed to load skills graph:', error);
+    throw new Error('تعذّر تحميل بيانات شجرة المهارات التفاعلية.', { cause: error });
+  }
+}
+
+export async function bulkImportSkills(params: {
+  rows: readonly RawSkillImportRow[];
+  dryRun: boolean;
+  duplicateStrategy: 'skip' | 'update';
+  defaultPublishStatus: PublishStatus;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<SkillBulkImportResponseDto> {
+  try {
+    const [existingSkillsRows, existingEdgesRows, subjectRows] = await Promise.all([
+      db.select({ id: skills.id, skillCode: skills.skillCode }).from(skills),
+      db
+        .select({
+          skillId: skillPrerequisites.skillId,
+          prerequisiteSkillId: skillPrerequisites.prerequisiteSkillId,
+        })
+        .from(skillPrerequisites),
+      db.select({ id: subjects.id, code: subjects.code }).from(subjects),
+    ]);
+
+    const skillIdByCode = new Map<string, number>();
+    const skillCodeById = new Map<number, string>();
+    for (const row of existingSkillsRows) {
+      const code = row.skillCode.toUpperCase();
+      skillIdByCode.set(code, row.id);
+      skillCodeById.set(row.id, code);
+    }
+
+    const existingEdgesByCode: Array<{ skillCode: string; prerequisiteCode: string }> = [];
+    for (const e of existingEdgesRows) {
+      const sCode = skillCodeById.get(e.skillId);
+      const pCode = skillCodeById.get(e.prerequisiteSkillId);
+      if (sCode && pCode) {
+        existingEdgesByCode.push({ skillCode: sCode, prerequisiteCode: pCode });
+      }
+    }
+
+    const validation = validateSkillImportBatch({
+      rows: params.rows,
+      existingSkillCodes: new Set(skillIdByCode.keys()),
+      existingPrerequisiteEdgesByCode: existingEdgesByCode,
+      duplicateStrategy: params.duplicateStrategy,
+    });
+
+    if (params.dryRun) {
+      const previewRows: SkillBulkImportRowResultDto[] = validation.rows.map((r) => ({
+        rowNumber: r.rowNumber,
+        skillCode: r.skillCode,
+        subjectCode: r.subjectCode,
+        title: r.title,
+        status: r.status,
+        errors: r.errors,
+        warnings: r.warnings,
+      }));
+
+      return {
+        dryRun: true,
+        summary: {
+          ...validation.summary,
+          createdCount: 0,
+          updatedCount: 0,
+          prerequisitesLinkedCount: 0,
+        },
+        rows: previewRows,
+      };
+    }
+
+    const subjectIdByCode = new Map(subjectRows.map((s) => [s.code.toUpperCase(), s.id]));
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let prerequisitesLinkedCount = 0;
+    const outcomeByRowNumber = new Map<number, 'created' | 'updated' | 'skipped' | 'failed'>();
+
+    await db.transaction(async (tx) => {
+      const runtimeIdByCode = new Map<string, number>(skillIdByCode);
+
+      // Phase 1: Insert or update all valid skills
+      for (const row of validation.rows) {
+        if (row.status === 'duplicate_skip') {
+          outcomeByRowNumber.set(row.rowNumber, 'skipped');
+          continue;
+        }
+        if (row.status === 'invalid' || !row.normalized) {
+          outcomeByRowNumber.set(row.rowNumber, 'failed');
+          continue;
+        }
+
+        const norm = row.normalized;
+        const subjectId = subjectIdByCode.get(norm.subjectCode);
+        if (!subjectId) {
+          outcomeByRowNumber.set(row.rowNumber, 'failed');
+          continue;
+        }
+
+        const existingId = runtimeIdByCode.get(norm.skillCode);
+        if (existingId && row.status === 'ready_update') {
+          await tx
+            .update(skills)
+            .set({
+              subjectId,
+              title: norm.title,
+              description: norm.description,
+              minGrade: norm.minGrade,
+              maxGrade: norm.maxGrade,
+              cognitiveLevel: norm.cognitiveLevel,
+              trackType: norm.trackType,
+              grammarTier: norm.trackType === 'graded_grammar' ? norm.grammarTier ?? 'foundational' : null,
+              learningObjectivesJson: norm.learningObjectives,
+              commonErrorsJson: norm.commonErrors,
+              explanationContent: norm.explanationContent,
+              updatedAt: new Date(),
+            })
+            .where(eq(skills.id, existingId));
+          updatedCount += 1;
+          outcomeByRowNumber.set(row.rowNumber, 'updated');
+        } else if (!existingId && row.status === 'ready_create') {
+          const [inserted] = await tx
+            .insert(skills)
+            .values({
+              subjectId,
+              skillCode: norm.skillCode,
+              title: norm.title,
+              description: norm.description,
+              learningObjectivesJson: norm.learningObjectives,
+              minGrade: norm.minGrade,
+              maxGrade: norm.maxGrade,
+              cognitiveLevel: norm.cognitiveLevel,
+              difficultyLevelsJson: [1, 2, 3],
+              masteryCriteriaJson: DEFAULT_MASTERY_CRITERIA as unknown as Record<string, unknown>,
+              commonErrorsJson: norm.commonErrors,
+              explanationContent: norm.explanationContent,
+              trackType: norm.trackType,
+              grammarTier: norm.trackType === 'graded_grammar' ? norm.grammarTier ?? 'foundational' : null,
+              publishStatus: params.defaultPublishStatus,
+              version: 1,
+              createdByUserId: params.actorUserId,
+            })
+            .returning({ id: skills.id });
+
+          if (inserted) {
+            runtimeIdByCode.set(norm.skillCode, inserted.id);
+            createdCount += 1;
+            outcomeByRowNumber.set(row.rowNumber, 'created');
+          }
+        }
+      }
+
+      // Phase 2: Insert prerequisite links with live DAG safety verification
+      const liveEdges = await tx
+        .select({
+          skillId: skillPrerequisites.skillId,
+          prerequisiteSkillId: skillPrerequisites.prerequisiteSkillId,
+        })
+        .from(skillPrerequisites);
+
+      for (const row of validation.rows) {
+        if (!row.normalized || (row.status !== 'ready_create' && row.status !== 'ready_update')) {
+          continue;
+        }
+        const skillId = runtimeIdByCode.get(row.normalized.skillCode);
+        if (!skillId) continue;
+
+        for (const prereqCode of row.normalized.prerequisiteCodes) {
+          const prereqId = runtimeIdByCode.get(prereqCode);
+          if (!prereqId || prereqId === skillId) continue;
+          if (wouldCreatePrerequisiteCycle(skillId, prereqId, liveEdges)) continue;
+
+          await tx
+            .insert(skillPrerequisites)
+            .values({
+              skillId,
+              prerequisiteSkillId: prereqId,
+              strength: 'required',
+            })
+            .onConflictDoNothing();
+
+          liveEdges.push({ skillId, prerequisiteSkillId: prereqId });
+          prerequisitesLinkedCount += 1;
+        }
+      }
+
+      await tx.insert(auditLogs).values({
+        organizationId: null,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+        action: 'skill.bulk_imported',
+        resourceType: 'skill',
+        resourceId: `batch:${createdCount + updatedCount}`,
+        metadataJson: {
+          totalRows: validation.summary.totalRows,
+          createdCount,
+          updatedCount,
+          duplicatesSkipped: validation.summary.duplicatesSkipped,
+          invalidRows: validation.summary.invalidRows,
+          prerequisitesLinkedCount,
+          defaultPublishStatus: params.defaultPublishStatus,
+        },
+        ipAddress: params.ipAddress ?? null,
+      });
+    });
+
+    const resultRows: SkillBulkImportRowResultDto[] = validation.rows.map((r) => ({
+      rowNumber: r.rowNumber,
+      skillCode: r.skillCode,
+      subjectCode: r.subjectCode,
+      title: r.title,
+      status: r.status,
+      outcome: outcomeByRowNumber.get(r.rowNumber) ?? 'failed',
+      errors: r.errors,
+      warnings: r.warnings,
+    }));
+
+    return {
+      dryRun: false,
+      summary: {
+        ...validation.summary,
+        createdCount,
+        updatedCount,
+        prerequisitesLinkedCount,
+      },
+      rows: resultRows,
+    };
+  } catch (error) {
+    console.error('Failed to bulk import skills:', error);
+    throw new Error('تعذّر تنفيذ استيراد المهارات من ملف إكسل.', { cause: error });
   }
 }

@@ -31,6 +31,22 @@ import {
   RH_MAANI_UNIT,
 } from '../src/repositories/unitsData/batch3RhetoricUnits.ts';
 import {
+  LC_ACT1_UNIT,
+  LC_ANAL2_UNIT,
+} from '../src/repositories/unitsData/batch4ListeningUnits.ts';
+import {
+  RD_COMP1_UNIT,
+  RD_CRIT2_UNIT,
+} from '../src/repositories/unitsData/batch4ReadingUnits.ts';
+import {
+  VC_ROOT2_UNIT,
+  VC_SEM1_UNIT,
+} from '../src/repositories/unitsData/batch4VocabUnits.ts';
+import {
+  WR_FUNC2_UNIT,
+  WR_PARA1_UNIT,
+} from '../src/repositories/unitsData/batch4WritingUnits.ts';
+import {
   AL_MAFOOL_UNIT,
   AL_MUBTADA_UNIT,
   KANA_UNIT,
@@ -198,6 +214,100 @@ test('Full 27-unit curriculum catalog (26 data-module units + AL_FAIL = 27 units
     totalQuestions >= 640,
     `Expected >= 640 diagnostic questions across 26 units, got ${totalQuestions}`
   );
+});
+
+test('Batch 4 Arabic expansion catalog (8 units across RD, VC, WR, LC) has 64 valid micro-skills and 192+ verified questions', () => {
+  const BATCH4_UNITS = [
+    RD_COMP1_UNIT,
+    RD_CRIT2_UNIT,
+    VC_SEM1_UNIT,
+    VC_ROOT2_UNIT,
+    WR_PARA1_UNIT,
+    WR_FUNC2_UNIT,
+    LC_ACT1_UNIT,
+    LC_ANAL2_UNIT,
+  ];
+
+  assert.equal(BATCH4_UNITS.length, 8);
+
+  const unitCodes = new Set<string>();
+  const skillCodes = new Set<string>();
+  const subjectCounts = new Map<string, number>();
+  let totalMicroSkills = 0;
+  let totalQuestions = 0;
+
+  for (const unit of BATCH4_UNITS) {
+    assert.ok(!unitCodes.has(unit.unitCode), `Duplicate unitCode: ${unit.unitCode}`);
+    unitCodes.add(unit.unitCode);
+    assert.ok(
+      ['RD', 'VC', 'WR', 'LC'].includes(unit.subjectCode),
+      `Unexpected Batch 4 subjectCode: ${unit.subjectCode}`
+    );
+    subjectCounts.set(unit.subjectCode, (subjectCounts.get(unit.subjectCode) ?? 0) + 1);
+    assert.equal(unit.microSkills.length, 8, `Unit ${unit.unitCode} must have exactly 8 micro-skills`);
+
+    const exams = unit.microSkills.filter((ms) => ms.isUnitMasteryExam);
+    assert.equal(exams.length, 1, `Unit ${unit.unitCode} must have exactly 1 Mastery Exam`);
+    assert.equal(exams[0].unitOrder, 8, `Mastery Exam in ${unit.unitCode} must be unitOrder 8`);
+
+    unit.microSkills.forEach((ms, idx) => {
+      totalMicroSkills += 1;
+      assert.equal(ms.unitOrder, idx + 1, `Sequential unitOrder broken in ${ms.skillCode}`);
+      assert.ok(!skillCodes.has(ms.skillCode), `Duplicate skillCode: ${ms.skillCode}`);
+      skillCodes.add(ms.skillCode);
+      assert.ok(ms.microSkillTag.trim().length > 0);
+      assert.ok(ms.explanationContent.trim().length > 20);
+      assert.ok(ms.questions.length >= 3, `${ms.skillCode} must have at least 3 questions`);
+
+      for (const q of ms.questions) {
+        totalQuestions += 1;
+        assert.ok(q.questionText.trim().length > 10);
+        assert.ok(
+          VALID_ERROR_TYPES.has(q.expectedErrorType),
+          `Invalid errorType in ${ms.skillCode}: ${q.expectedErrorType}`
+        );
+        assert.ok(q.hintsJson.length >= 2, `Missing hints in ${ms.skillCode}`);
+        assert.ok(q.options && q.options.length >= 2, `Missing options in ${ms.skillCode}`);
+
+        const correctKey = String(q.answerKeyJson.correctOptionKey);
+        const correctOpts = q.options.filter((o) => o.isCorrect);
+        assert.equal(
+          correctOpts.length,
+          1,
+          `Question must have exactly 1 correct option in ${ms.skillCode}`
+        );
+        assert.equal(
+          correctOpts[0].optionKey,
+          correctKey,
+          `answerKeyJson mismatch in ${ms.skillCode}`
+        );
+
+        for (const opt of q.options) {
+          if (!opt.isCorrect && opt.distractorErrorType) {
+            assert.ok(
+              VALID_ERROR_TYPES.has(opt.distractorErrorType),
+              `Invalid distractorErrorType in ${ms.skillCode}: ${opt.distractorErrorType}`
+            );
+          }
+        }
+      }
+    });
+  }
+
+  assert.equal(subjectCounts.get('RD'), 2);
+  assert.equal(subjectCounts.get('VC'), 2);
+  assert.equal(subjectCounts.get('WR'), 2);
+  assert.equal(subjectCounts.get('LC'), 2);
+  assert.equal(RD_COMP1_UNIT.sortOrder, 401);
+  assert.equal(RD_CRIT2_UNIT.sortOrder, 402);
+  assert.equal(VC_SEM1_UNIT.sortOrder, 501);
+  assert.equal(VC_ROOT2_UNIT.sortOrder, 502);
+  assert.equal(WR_PARA1_UNIT.sortOrder, 601);
+  assert.equal(WR_FUNC2_UNIT.sortOrder, 602);
+  assert.equal(LC_ACT1_UNIT.sortOrder, 701);
+  assert.equal(LC_ANAL2_UNIT.sortOrder, 702);
+  assert.equal(totalMicroSkills, 64);
+  assert.ok(totalQuestions >= 192, `Expected >= 192 questions across 8 units, got ${totalQuestions}`);
 });
 
 test('Interactive Visual Sentence Lab covers all 27 curriculum units with 86 valid exercises', () => {

@@ -1,5 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, GitBranch, Layers, Plus, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  BookOpen,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  GitBranch,
+  Layers,
+  Plus,
+  Search,
+  Table2,
+} from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
 import {
@@ -15,19 +26,39 @@ import {
   type PublishStatus,
   type TrackType,
 } from '../../shared/skills.ts';
+import {
+  SKILL_READINESS_LABELS,
+  SKILL_READY_MIN_QUESTIONS,
+  classifySkillReadiness,
+  sanitizeSpreadsheetCell,
+  type SkillReadinessStatus,
+} from '../../shared/skillsGraph.ts';
 import type {
   SkillDetailDto,
-  SkillSummaryDto,
+  SkillGraphEdgeDto,
   SkillsDomainSummaryDto,
+  SkillsGraphReadinessSummaryDto,
+  SkillSummaryDto,
 } from '../../shared/types.ts';
 import { SkillDetailDrawer } from '../skills/SkillDetailDrawer.tsx';
 import { SkillEditorModal } from '../skills/SkillEditorModal.tsx';
+import { SkillsDependencyGraph } from '../skills/SkillsDependencyGraph.tsx';
+import { SkillsExcelImportModal } from '../skills/SkillsExcelImportModal.tsx';
 
 interface SkillsMapViewProps {
   initialSubjectFilter?: string;
   onOpenSkillQuestions?: (skillId: number) => void;
   onStartSkillPractice?: (skillId: number) => void;
 }
+
+type ViewMode = 'graph' | 'table';
+type ReadinessFilter = 'all' | SkillReadinessStatus;
+
+const READINESS_TEXT_TONE: Record<SkillReadinessStatus, string> = {
+  ready: 'text-emerald-700',
+  needs_questions: 'text-amber-700',
+  empty: 'text-slate-500',
+};
 
 export function SkillsMapView({
   initialSubjectFilter = 'all',
@@ -39,19 +70,26 @@ export function SkillsMapView({
   const canManageSkills = hasEffectiveActivePermission('platform:manage_central_content');
   const canReviewSkills =
     canManageSkills || hasEffectiveActivePermission('academic:review_content');
+  // Academic Supervisors & Platform Super Admin can author/propose skills, edit, link prerequisites, and import/export Excel
+  const canAuthorSkills = canManageSkills || canReviewSkills;
 
-  // Filters
+  // View mode & Filters
+  const [viewMode, setViewMode] = useState<ViewMode>('graph');
   const [subjectFilter, setSubjectFilter] = useState(initialSubjectFilter);
   const [gradeFilter, setGradeFilter] = useState<string>('all');
   const [trackFilter, setTrackFilter] = useState<string>('all');
   const [grammarTierFilter, setGrammarTierFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [readinessFilter, setReadinessFilter] = useState<ReadinessFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Data state
   const [summary, setSummary] = useState<SkillsDomainSummaryDto | null>(null);
+  const [readinessSummary, setReadinessSummary] =
+    useState<SkillsGraphReadinessSummaryDto | null>(null);
   const [skills, setSkills] = useState<SkillSummaryDto[]>([]);
   const [allSkillsForLinking, setAllSkillsForLinking] = useState<SkillSummaryDto[]>([]);
+  const [graphEdges, setGraphEdges] = useState<SkillGraphEdgeDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,21 +97,24 @@ export function SkillsMapView({
   const [activeSkillDetail, setActiveSkillDetail] = useState<SkillDetailDto | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [editorSkill, setEditorSkill] = useState<SkillDetailDto | null | undefined>(undefined);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   useEffect(() => {
     setSubjectFilter(initialSubjectFilter);
   }, [initialSubjectFilter]);
 
-  const loadSummaryAndAll = useCallback(async () => {
+  const loadSummaryAndGraph = useCallback(async () => {
     try {
-      const [sumRes, allRes] = await Promise.all([
+      const [sumRes, graphRes] = await Promise.all([
         apiClient.getSkillsSummary(),
-        apiClient.listSkills(),
+        apiClient.getSkillsGraph(),
       ]);
       setSummary(sumRes.summary);
-      setAllSkillsForLinking(allRes.skills);
+      setAllSkillsForLinking(graphRes.skills);
+      setGraphEdges(graphRes.edges);
+      setReadinessSummary(graphRes.readinessSummary);
     } catch (err) {
-      console.error('Failed to load skills summary:', err);
+      console.error('Failed to load skills summary/graph:', err);
     }
   }, []);
 
@@ -106,8 +147,8 @@ export function SkillsMapView({
   ]);
 
   useEffect(() => {
-    void loadSummaryAndAll();
-  }, [loadSummaryAndAll]);
+    void loadSummaryAndGraph();
+  }, [loadSummaryAndGraph]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -115,6 +156,15 @@ export function SkillsMapView({
     }, 150);
     return () => clearTimeout(timer);
   }, [loadFilteredSkills]);
+
+  const displayedSkills = useMemo(() => {
+    if (readinessFilter === 'all') return skills;
+    return skills.filter((s) => {
+      const status =
+        s.readinessStatus ?? classifySkillReadiness(s.publishedQuestionCount ?? s.questionCount);
+      return status === readinessFilter;
+    });
+  }, [skills, readinessFilter]);
 
   const handleInspectSkill = async (skillId: number) => {
     setLoadingDetail(true);
@@ -129,16 +179,79 @@ export function SkillsMapView({
   };
 
   const handleSkillMutated = (updated: SkillDetailDto) => {
-    setActiveSkillDetail(updated);
+    if (activeSkillDetail && activeSkillDetail.id === updated.id) {
+      setActiveSkillDetail(updated);
+    }
     setEditorSkill(undefined);
-    void loadSummaryAndAll();
+    void loadSummaryAndGraph();
     void loadFilteredSkills();
+  };
+
+  const handleExportExcel = () => {
+    const codeById = new Map(allSkillsForLinking.map((s) => [s.id, s.skillCode]));
+    const prereqsBySkillId = new Map<number, string[]>();
+    for (const e of graphEdges) {
+      const pCode = codeById.get(e.prerequisiteSkillId);
+      if (!pCode) continue;
+      const list = prereqsBySkillId.get(e.skillId) ?? [];
+      list.push(pCode);
+      prereqsBySkillId.set(e.skillId, list);
+    }
+
+    const exportRows = displayedSkills.map((sk) => {
+      const published = sk.publishedQuestionCount ?? sk.questionCount ?? 0;
+      const readiness = sk.readinessStatus ?? classifySkillReadiness(published);
+      return {
+        'رمز المجال': sanitizeSpreadsheetCell(sk.subjectCode),
+        المجال: sanitizeSpreadsheetCell(sk.subjectNameAr),
+        'رمز المهارة': sanitizeSpreadsheetCell(sk.skillCode),
+        'اسم المهارة': sanitizeSpreadsheetCell(sk.title),
+        الوحدة: sanitizeSpreadsheetCell(sk.unitTitle ?? ''),
+        الوصف: sanitizeSpreadsheetCell(sk.description),
+        'الصف الأدنى': sk.minGrade,
+        'الصف الأعلى': sk.maxGrade,
+        'المستوى المعرفي': sanitizeSpreadsheetCell(
+          COGNITIVE_LEVEL_LABELS[sk.cognitiveLevel as CognitiveLevel] ?? sk.cognitiveLevel
+        ),
+        المسار: sanitizeSpreadsheetCell(
+          TRACK_LABELS[sk.trackType as TrackType]?.shortAr ?? sk.trackType
+        ),
+        'مستوى النحو': sanitizeSpreadsheetCell(
+          sk.grammarTier ? (GRAMMAR_TIER_LABELS[sk.grammarTier as GrammarTier] ?? sk.grammarTier) : ''
+        ),
+        'حالة النشر': sanitizeSpreadsheetCell(
+          PUBLISH_STATUS_LABELS[sk.publishStatus as PublishStatus] ?? sk.publishStatus
+        ),
+        'الأسئلة المعتمدة': published,
+        'إجمالي الأسئلة': sk.questionCount,
+        'جاهزية المهارة': sanitizeSpreadsheetCell(SKILL_READINESS_LABELS[readiness].labelAr),
+        'المتطلبات السابقة': sanitizeSpreadsheetCell((prereqsBySkillId.get(sk.id) ?? []).join(' | ')),
+      };
+    });
+
+    const worksheet = XLSX.utils.json_to_sheet(exportRows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'خريطة_المهارات');
+
+    const arrayBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([arrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const scopeSuffix = subjectFilter === 'all' ? 'الكل' : subjectFilter;
+    link.download = `خريطة_المهارات_العربية_${scopeSuffix}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
             النظام المركزي للمهارات اللغوية · الصفوف ١–١٢
@@ -147,24 +260,48 @@ export function SkillsMapView({
             خريطة المهارات العربية
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            مهارات لغوية دقيقة قابلة للقياس، مرتبطة بمتطلبات سابقة ومعايير إتقان واضحة، وموزعة عبر
-            المجالات الثمانية والمسارات التعليمية الثلاثة.
+            مهارات لغوية دقيقة قابلة للقياس، مرتبطة بشجرة متطلبات سابقة ولاحقة وجاهزية فورية لبنك
+            الأسئلة عبر المجالات الثمانية.
           </p>
         </div>
 
-        {canManageSkills && (
-          <button
-            type="button"
-            onClick={() => setEditorSkill(null)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>إضافة مهارة جديدة</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {displayedSkills.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F5C5C]" />
+              <span>تصدير إكسل</span>
+            </button>
+          )}
+
+          {canAuthorSkills && (
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F5C5C] bg-white border border-[#0F5C5C] hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>استيراد إكسل</span>
+            </button>
+          )}
+
+          {canAuthorSkills && (
+            <button
+              type="button"
+              onClick={() => setEditorSkill(null)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{canManageSkills ? 'إضافة مهارة جديدة' : 'اقتراح مهارة جديدة'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Live Summary Strip */}
+      {/* Live Summary & Readiness Strip */}
       {summary && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -176,35 +313,39 @@ export function SkillsMapView({
               {summary.totals.total}
             </div>
             <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              موزعة على ٨ مجالات لغوية
+              منشورة: {summary.totals.published}
+              {canReviewSkills ? ` · مراجعة: ${summary.totals.inReview}` : ' · ٨ مجالات لغوية'}
             </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-              <span>منشورة ومعتمدة</span>
-              <span className="text-xs font-medium text-emerald-700">جاهزة للتدريب</span>
+              <span>الجاهزية التدريبية للأسئلة</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
             </div>
             <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-              {summary.totals.published}
+              {readinessSummary ? readinessSummary.readyCount : summary.totals.published}
+              <span className="text-xs font-normal text-slate-500 mr-1.5">مهارة جاهزة (≥٥)</span>
             </div>
             <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {canReviewSkills
-                ? `قيد المراجعة: ${summary.totals.inReview} · مسودة: ${summary.totals.draft}`
-                : 'معتمدة تربويًا للصفوف ١–١٢'}
+              {readinessSummary
+                ? `تحتاج تعزيزًا: ${readinessSummary.needsQuestionsCount} · فارغة: ${readinessSummary.emptyCount}`
+                : 'جاري احتساب تغطية الأسئلة...'}
             </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-              <span>روابط المهارات السابقة</span>
+              <span>روابط شجرة المتطلبات</span>
               <GitBranch className="w-4 h-4 text-[#0369A1]" />
             </div>
             <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
               {summary.totals.prerequisiteLinks}
             </div>
-            <div className="text-xs text-slate-500 mt-0.5">
-              شجرة متطلبات خالية من الحلقات
+            <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {readinessSummary
+                ? `شجرة خالية من الحلقات · مستقلة: ${readinessSummary.orphanCount}`
+                : 'شجرة متطلبات خالية من الحلقات'}
             </div>
           </div>
 
@@ -261,9 +402,45 @@ export function SkillsMapView({
         </div>
       </section>
 
-      {/* Multi-Dimensional Filter Bar */}
+      {/* Multi-Dimensional Filter Bar + View Switcher */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
+        {/* Segmented View Mode Switcher */}
+        <div
+          role="tablist"
+          aria-label="نمط عرض خريطة المهارات"
+          className="inline-flex items-center p-1 bg-[#F7F9FA] border border-slate-200 rounded-lg shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'graph'}
+            onClick={() => setViewMode('graph')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              viewMode === 'graph'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-700 hover:text-slate-900'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>الشجرة التفاعلية</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'table'}
+            onClick={() => setViewMode('table')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              viewMode === 'table'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-700 hover:text-slate-900'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5" />
+            <span>عرض الجدول</span>
+          </button>
+        </div>
+
+        <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
@@ -321,6 +498,18 @@ export function SkillsMapView({
           </select>
         )}
 
+        <select
+          aria-label="تصفية حسب جاهزية الأسئلة"
+          value={readinessFilter}
+          onChange={(e) => setReadinessFilter(e.target.value as ReadinessFilter)}
+          className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+        >
+          <option value="all">كل مستويات الجاهزية</option>
+          <option value="ready">جاهزة للتدريب (≥٥ أسئلة)</option>
+          <option value="needs_questions">تحتاج تعزيزًا (١–٤ أسئلة)</option>
+          <option value="empty">بدون أسئلة (٠)</option>
+        </select>
+
         {canReviewSkills && (
           <select
             aria-label="تصفية حسب حالة النشر"
@@ -338,106 +527,148 @@ export function SkillsMapView({
         )}
       </section>
 
-      {/* Skills Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {error ? (
-          <div className="p-6 text-sm text-amber-900 bg-amber-50">{error}</div>
-        ) : loading ? (
-          <div className="p-8 text-center text-sm text-slate-500">جاري تحميل خريطة المهارات...</div>
-        ) : skills.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <p className="text-sm font-medium text-slate-700">
-              لا توجد مهارات مطابقة لمعايير التصفية الحالية.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSubjectFilter('all');
-                setGradeFilter('all');
-                setTrackFilter('all');
-                setStatusFilter('all');
-                setSearchQuery('');
-              }}
-              className="text-xs font-medium text-[#0F5C5C] hover:underline cursor-pointer"
-            >
-              إعادة ضبط جميع المرشحات
-            </button>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-right">
-              <thead className="bg-[#F7F9FA] text-slate-600 text-xs border-b border-slate-200">
-                <tr>
-                  <th className="px-5 py-3 font-medium">الرمز</th>
-                  <th className="px-5 py-3 font-medium">المهارة والمجال</th>
-                  <th className="px-5 py-3 font-medium">الصفوف</th>
-                  <th className="px-5 py-3 font-medium">المسار والمستوى</th>
-                  <th className="px-5 py-3 font-medium">المتطلبات</th>
-                  <th className="px-5 py-3 font-medium">الحالة والإصدار</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {skills.map((skill) => {
-                  const statusTone =
-                    skill.publishStatus === 'published'
-                      ? 'text-emerald-700'
-                      : skill.publishStatus === 'in_review'
-                      ? 'text-[#0369A1]'
-                      : 'text-amber-700';
+      {/* Main Content: Interactive DAG Tree OR Clean Structured Table */}
+      {error ? (
+        <div className="p-6 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl">
+          {error}
+        </div>
+      ) : loading ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+          جاري تحميل خريطة المهارات العربية...
+        </div>
+      ) : viewMode === 'graph' ? (
+        <SkillsDependencyGraph
+          skills={displayedSkills}
+          allSkillsForLinking={allSkillsForLinking}
+          edges={graphEdges}
+          canEdit={canAuthorSkills}
+          onInspectFullDetail={(id) => void handleInspectSkill(id)}
+          onEditSkill={(sk) => setEditorSkill(sk)}
+          onMutated={handleSkillMutated}
+          onOpenSkillQuestions={onOpenSkillQuestions}
+          onStartSkillPractice={onStartSkillPractice}
+        />
+      ) : (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          {displayedSkills.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <p className="text-sm font-medium text-slate-700">
+                لا توجد مهارات مطابقة لمعايير التصفية الحالية.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubjectFilter('all');
+                  setGradeFilter('all');
+                  setTrackFilter('all');
+                  setStatusFilter('all');
+                  setReadinessFilter('all');
+                  setSearchQuery('');
+                }}
+                className="text-xs font-medium text-[#0F5C5C] hover:underline cursor-pointer"
+              >
+                إعادة ضبط جميع المرشحات
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead className="bg-[#F7F9FA] text-slate-600 text-xs border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">الرمز</th>
+                    <th className="px-4 py-3 font-medium">المهارة والمجال</th>
+                    <th className="px-4 py-3 font-medium">الصفوف</th>
+                    <th className="px-4 py-3 font-medium">المسار والمستوى</th>
+                    <th className="px-4 py-3 font-medium">الجاهزية والأسئلة</th>
+                    <th className="px-4 py-3 font-medium">المتطلبات</th>
+                    <th className="px-4 py-3 font-medium">الحالة</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {displayedSkills.map((skill) => {
+                    const statusTone =
+                      skill.publishStatus === 'published'
+                        ? 'text-emerald-700'
+                        : skill.publishStatus === 'in_review'
+                          ? 'text-[#0369A1]'
+                          : 'text-amber-700';
 
-                  return (
-                    <tr
-                      key={skill.id}
-                      onClick={() => void handleInspectSkill(skill.id)}
-                      className="hover:bg-slate-50/90 transition-colors cursor-pointer"
-                    >
-                      <td className="px-5 py-3.5 font-mono text-xs font-semibold text-[#0F5C5C] whitespace-nowrap tabular-nums">
-                        {skill.skillCode}
-                      </td>
-                      <td className="px-5 py-3.5 min-w-[260px]">
-                        <div className="font-medium text-slate-900">{skill.title}</div>
-                        <div className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                          {skill.subjectNameAr} · {skill.description}
-                        </div>
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-700 whitespace-nowrap tabular-nums">
-                        {skill.minGrade}–{skill.maxGrade}
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap">
-                        <div>
-                          {TRACK_LABELS[skill.trackType as TrackType]?.shortAr ?? skill.trackType}
-                          {skill.grammarTier
-                            ? ` · ${GRAMMAR_TIER_LABELS[skill.grammarTier as GrammarTier] ?? skill.grammarTier}`
-                            : ''}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {COGNITIVE_LEVEL_LABELS[skill.cognitiveLevel as CognitiveLevel] ??
-                            skill.cognitiveLevel}
-                        </div>
-                      </td>
-                      <td className="px-5 py-3.5 text-xs text-slate-600 whitespace-nowrap tabular-nums">
-                        {skill.prerequisiteCount > 0
-                          ? `${skill.prerequisiteCount} سابقة`
-                          : 'تأسيسية'}
-                        {skill.dependentCount > 0 ? ` · ${skill.dependentCount} لاحقة` : ''}
-                      </td>
-                      <td className="px-5 py-3.5 text-xs whitespace-nowrap">
-                        <span className={`font-medium ${statusTone}`}>
-                          {PUBLISH_STATUS_LABELS[skill.publishStatus as PublishStatus] ??
-                            skill.publishStatus}
-                        </span>
-                        <span className="text-slate-400 font-mono mr-1.5 tabular-nums">
-                          v{skill.version}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                    const published = skill.publishedQuestionCount ?? skill.questionCount ?? 0;
+                    const readiness = skill.readinessStatus ?? classifySkillReadiness(published);
+
+                    return (
+                      <tr
+                        key={skill.id}
+                        onClick={() => void handleInspectSkill(skill.id)}
+                        className="hover:bg-slate-50/90 transition-colors cursor-pointer"
+                      >
+                        <td className="px-4 py-3.5 font-mono text-xs font-semibold text-[#0F5C5C] whitespace-nowrap tabular-nums">
+                          {skill.skillCode}
+                        </td>
+                        <td className="px-4 py-3.5 min-w-[240px]">
+                          <div className="font-medium text-slate-900">{skill.title}</div>
+                          <div className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                            {skill.subjectNameAr}
+                            {skill.unitTitle ? ` · ${skill.unitTitle}` : ''} · {skill.description}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs text-slate-700 whitespace-nowrap tabular-nums">
+                          {skill.minGrade}–{skill.maxGrade}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs text-slate-600 whitespace-nowrap">
+                          <div>
+                            {TRACK_LABELS[skill.trackType as TrackType]?.shortAr ?? skill.trackType}
+                            {skill.grammarTier
+                              ? ` · ${GRAMMAR_TIER_LABELS[skill.grammarTier as GrammarTier] ?? skill.grammarTier}`
+                              : ''}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {COGNITIVE_LEVEL_LABELS[skill.cognitiveLevel as CognitiveLevel] ??
+                              skill.cognitiveLevel}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs whitespace-nowrap tabular-nums">
+                          <div className={`font-medium ${READINESS_TEXT_TONE[readiness]}`}>
+                            {SKILL_READINESS_LABELS[readiness].shortAr} ({published}/
+                            {SKILL_READY_MIN_QUESTIONS})
+                          </div>
+                          {onOpenSkillQuestions && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenSkillQuestions(skill.id);
+                              }}
+                              className="text-[11px] text-[#0F5C5C] hover:underline cursor-pointer mt-0.5"
+                            >
+                              فتح الأسئلة ({skill.questionCount})
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                          {skill.prerequisiteCount > 0
+                            ? `${skill.prerequisiteCount} سابقة`
+                            : 'تأسيسية'}
+                          {skill.dependentCount > 0 ? ` · ${skill.dependentCount} لاحقة` : ''}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                          <span className={`font-medium ${statusTone}`}>
+                            {PUBLISH_STATUS_LABELS[skill.publishStatus as PublishStatus] ??
+                              skill.publishStatus}
+                          </span>
+                          <span className="text-slate-400 font-mono mr-1.5 tabular-nums">
+                            v{skill.version}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Loading Indicator for Drawer */}
       {loadingDetail && (
@@ -451,7 +682,7 @@ export function SkillsMapView({
         <SkillDetailDrawer
           skill={activeSkillDetail}
           allSkills={allSkillsForLinking}
-          canEdit={canManageSkills}
+          canEdit={canAuthorSkills}
           canReview={canReviewSkills}
           onClose={() => setActiveSkillDetail(null)}
           onSelectSkill={(id) => void handleInspectSkill(id)}
@@ -467,8 +698,21 @@ export function SkillsMapView({
         <SkillEditorModal
           subjects={subjects}
           existingSkill={editorSkill}
+          canDirectPublish={canManageSkills}
           onClose={() => setEditorSkill(undefined)}
           onSaved={handleSkillMutated}
+        />
+      )}
+
+      {/* Bulk Excel Import Modal */}
+      {showImportModal && (
+        <SkillsExcelImportModal
+          canDirectPublish={canManageSkills}
+          onClose={() => setShowImportModal(false)}
+          onImported={() => {
+            void loadSummaryAndGraph();
+            void loadFilteredSkills();
+          }}
         />
       )}
     </div>

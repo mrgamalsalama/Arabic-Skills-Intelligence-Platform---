@@ -3,16 +3,17 @@ import { z } from 'zod';
 import {
   extractClientIp,
   requireAuth,
-  requirePlatformAdmin,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
 import { listUserMemberships } from '../repositories/organizationsRepository.ts';
 import {
   addSkillPrerequisite,
+  bulkImportSkills,
   createSkill,
   getSkillById,
   getSkillsDomainSummary,
+  getSkillsGraphData,
   listSkills,
   removeSkillPrerequisite,
   updateSkill,
@@ -30,6 +31,7 @@ import {
   type PublishStatus,
   type TrackType,
 } from '../shared/skills.ts';
+import { SKILL_IMPORT_MAX_ROWS } from '../shared/skillsGraph.ts';
 
 const skillsRouter = Router();
 const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
@@ -49,7 +51,7 @@ const createSkillSchema = z
       .trim()
       .transform((v) => v.toUpperCase())
       .refine((v) => SKILL_CODE_REGEX.test(v), {
-        message: 'رمز المهارة يجب أن يكون بالصيغة مثل RD-01-02.',
+        message: 'رمز المهارة يجب أن يكون بالصيغة مثل RD-01-02 أو GR-FA-01.',
       }),
     title: z.string().trim().min(4, 'اسم المهارة يجب أن يكون ٤ أحرف على الأقل').max(140),
     description: z.string().trim().min(10, 'وصف المهارة مطلوب').max(600),
@@ -112,12 +114,49 @@ const addPrerequisiteSchema = z.object({
   strength: z.enum(['required', 'recommended']).default('required'),
 });
 
-async function canReviewCentralSkills(req: AuthRequest): Promise<boolean> {
+const rawImportCellSchema = z.union([z.string().max(4000), z.number(), z.null()]).optional();
+
+const bulkImportSkillsSchema = z.object({
+  dryRun: z.boolean().default(true),
+  duplicateStrategy: z.enum(['skip', 'update']).default('skip'),
+  rows: z
+    .array(
+      z.object({
+        rowNumber: z.number().int().positive().optional(),
+        subjectCode: rawImportCellSchema,
+        skillCode: rawImportCellSchema,
+        title: rawImportCellSchema,
+        description: rawImportCellSchema,
+        minGrade: rawImportCellSchema,
+        maxGrade: rawImportCellSchema,
+        cognitiveLevel: rawImportCellSchema,
+        trackType: rawImportCellSchema,
+        grammarTier: rawImportCellSchema,
+        learningObjectives: rawImportCellSchema,
+        commonErrors: rawImportCellSchema,
+        explanationContent: rawImportCellSchema,
+        prerequisiteCodes: rawImportCellSchema,
+      })
+    )
+    .min(1, 'يجب أن يحتوي ملف الاستيراد على صف واحد على الأقل.')
+    .max(SKILL_IMPORT_MAX_ROWS, `الحد الأقصى للاستيراد في الدفعة الواحدة هو ${SKILL_IMPORT_MAX_ROWS} مهارة.`),
+});
+
+type SkillAuthorRole = 'platform_super_admin' | 'academic_supervisor' | null;
+
+async function resolveSkillAuthorRole(req: AuthRequest): Promise<SkillAuthorRole> {
   const user = req.authUser;
-  if (!user) return false;
-  if (user.platformRole === 'platform_super_admin') return true;
+  if (!user) return null;
+  if (user.platformRole === 'platform_super_admin') return 'platform_super_admin';
   const memberships = await listUserMemberships(user.id);
-  return memberships.some((m) => m.status === 'active' && m.role === 'academic_supervisor');
+  const isActiveSupervisor = memberships.some(
+    (m) => m.status === 'active' && m.role === 'academic_supervisor'
+  );
+  return isActiveSupervisor ? 'academic_supervisor' : null;
+}
+
+async function canReviewCentralSkills(req: AuthRequest): Promise<boolean> {
+  return (await resolveSkillAuthorRole(req)) !== null;
 }
 
 // GET /api/skills/summary
@@ -131,6 +170,61 @@ skillsRouter.get('/summary', requireAuth, async (req: AuthRequest, res) => {
     res.status(500).json({ error: message });
   }
 });
+
+// GET /api/skills/graph
+skillsRouter.get('/graph', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const includeUnpublished = await canReviewCentralSkills(req);
+    const graph = await getSkillsGraphData(includeUnpublished);
+    res.json(graph);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'تعذّر تحميل بيانات الشجرة التفاعلية.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /api/skills/bulk-import (Platform Super Admin OR Academic Supervisor)
+skillsRouter.post(
+  '/bulk-import',
+  mutationLimiter,
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
+      return res.status(403).json({
+        error: 'استيراد المهارات الجماعي مخصص لمدير المنصة أو المشرف الأكاديمي فقط.',
+      });
+    }
+
+    const parsed = bulkImportSkillsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات ملف الاستيراد غير صالحة.',
+      });
+    }
+
+    try {
+      // Academic supervisors propose skills into review workflow; Platform Super Admin publishes/drafts
+      const defaultPublishStatus: PublishStatus =
+        actorRole === 'platform_super_admin' ? 'published' : 'in_review';
+
+      const result = await bulkImportSkills({
+        rows: parsed.data.rows,
+        dryRun: parsed.data.dryRun,
+        duplicateStrategy: parsed.data.duplicateStrategy,
+        defaultPublishStatus,
+        actorUserId: req.authUser!.id,
+        actorRole,
+        ipAddress: extractClientIp(req),
+      });
+
+      return res.status(parsed.data.dryRun ? 200 : 201).json(result);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'تعذّر استيراد المهارات.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
 
 // GET /api/skills
 skillsRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
@@ -181,13 +275,19 @@ skillsRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// POST /api/skills (Platform Super Admin only)
+// POST /api/skills (Platform Super Admin OR Academic Supervisor proposal)
 skillsRouter.post(
   '/',
   mutationLimiter,
   requireAuth,
-  requirePlatformAdmin,
   async (req: AuthRequest, res) => {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
+      return res.status(403).json({
+        error: 'إضافة المهارات مخصصة لمدير المنصة أو المشرف الأكاديمي فقط.',
+      });
+    }
+
     const parsed = createSkillSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -201,6 +301,14 @@ skillsRouter.post(
         error: `يجب أن يبدأ رمز المهارة برمز المجال المختار (${parsed.data.subjectCode}-).`,
       });
     }
+
+    // Academic supervisors create proposals in draft or in_review (cannot directly publish without review)
+    const effectivePublishStatus: PublishStatus =
+      actorRole === 'platform_super_admin'
+        ? (parsed.data.publishStatus as PublishStatus)
+        : parsed.data.publishStatus === 'draft'
+          ? 'draft'
+          : 'in_review';
 
     try {
       const skill = await createSkill({
@@ -218,10 +326,10 @@ skillsRouter.post(
         explanationContent: parsed.data.explanationContent,
         trackType: parsed.data.trackType as TrackType,
         grammarTier: (parsed.data.grammarTier as GrammarTier | null | undefined) ?? null,
-        publishStatus: parsed.data.publishStatus as PublishStatus,
+        publishStatus: effectivePublishStatus,
         prerequisiteSkillIds: parsed.data.prerequisiteSkillIds,
         actorUserId: req.authUser!.id,
-        actorRole: req.authUser!.platformRole,
+        actorRole,
         ipAddress: extractClientIp(req),
       });
 
@@ -233,13 +341,19 @@ skillsRouter.post(
   }
 );
 
-// PATCH /api/skills/:id (Platform Super Admin only)
+// PATCH /api/skills/:id (Platform Super Admin OR Academic Supervisor)
 skillsRouter.patch(
   '/:id',
   mutationLimiter,
   requireAuth,
-  requirePlatformAdmin,
   async (req: AuthRequest, res) => {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
+      return res.status(403).json({
+        error: 'تعديل المهارات مخصص لمدير المنصة أو المشرف الأكاديمي فقط.',
+      });
+    }
+
     const skillId = Number(req.params.id);
     if (!Number.isInteger(skillId) || skillId <= 0) {
       return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
@@ -271,7 +385,7 @@ skillsRouter.patch(
         grammarTier: parsed.data.grammarTier as GrammarTier | null | undefined,
         bumpVersion: parsed.data.bumpVersion,
         actorUserId: req.authUser!.id,
-        actorRole: req.authUser!.platformRole,
+        actorRole,
         ipAddress: extractClientIp(req),
       });
 
@@ -297,8 +411,8 @@ skillsRouter.patch(
       return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
     }
 
-    const allowed = await canReviewCentralSkills(req);
-    if (!allowed) {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
       return res.status(403).json({
         error: 'تحديث حالة المراجعة والنشر مخصص لمدير المنصة أو المشرف الأكاديمي فقط.',
       });
@@ -310,11 +424,6 @@ skillsRouter.patch(
     }
 
     try {
-      const actorRole =
-        req.authUser!.platformRole === 'platform_super_admin'
-          ? 'platform_super_admin'
-          : 'academic_supervisor';
-
       const updated = await updateSkillPublishStatus({
         skillId,
         publishStatus: parsed.data.publishStatus as PublishStatus,
@@ -334,13 +443,19 @@ skillsRouter.patch(
   }
 );
 
-// POST /api/skills/:id/prerequisites (Platform Super Admin only, enforces DAG)
+// POST /api/skills/:id/prerequisites (Platform Super Admin OR Academic Supervisor, enforces DAG)
 skillsRouter.post(
   '/:id/prerequisites',
   mutationLimiter,
   requireAuth,
-  requirePlatformAdmin,
   async (req: AuthRequest, res) => {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
+      return res.status(403).json({
+        error: 'ربط المتطلبات السابقة مخصص لمدير المنصة أو المشرف الأكاديمي فقط.',
+      });
+    }
+
     const skillId = Number(req.params.id);
     if (!Number.isInteger(skillId) || skillId <= 0) {
       return res.status(400).json({ error: 'معرّف المهارة غير صالح.' });
@@ -357,7 +472,7 @@ skillsRouter.post(
         prerequisiteSkillId: parsed.data.prerequisiteSkillId,
         strength: parsed.data.strength,
         actorUserId: req.authUser!.id,
-        actorRole: req.authUser!.platformRole,
+        actorRole,
         ipAddress: extractClientIp(req),
       });
 
@@ -372,13 +487,19 @@ skillsRouter.post(
   }
 );
 
-// DELETE /api/skills/:id/prerequisites/:prereqId (Platform Super Admin only)
+// DELETE /api/skills/:id/prerequisites/:prereqId (Platform Super Admin OR Academic Supervisor)
 skillsRouter.delete(
   '/:id/prerequisites/:prereqId',
   mutationLimiter,
   requireAuth,
-  requirePlatformAdmin,
   async (req: AuthRequest, res) => {
+    const actorRole = await resolveSkillAuthorRole(req);
+    if (!actorRole) {
+      return res.status(403).json({
+        error: 'فك ارتباط المتطلبات السابقة مخصص لمدير المنصة أو المشرف الأكاديمي فقط.',
+      });
+    }
+
     const skillId = Number(req.params.id);
     const prereqId = Number(req.params.prereqId);
     if (
@@ -395,7 +516,7 @@ skillsRouter.delete(
         skillId,
         prerequisiteSkillId: prereqId,
         actorUserId: req.authUser!.id,
-        actorRole: req.authUser!.platformRole,
+        actorRole,
         ipAddress: extractClientIp(req),
       });
       if (!updated) {

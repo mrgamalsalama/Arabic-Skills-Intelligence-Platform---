@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, withDbRetry } from '../db/index.ts';
 import {
   questionOptions,
@@ -38,6 +38,22 @@ import {
   RH_BAYAN_UNIT,
   RH_MAANI_UNIT,
 } from './unitsData/batch3RhetoricUnits.ts';
+import {
+  LC_ACT1_UNIT,
+  LC_ANAL2_UNIT,
+} from './unitsData/batch4ListeningUnits.ts';
+import {
+  RD_COMP1_UNIT,
+  RD_CRIT2_UNIT,
+} from './unitsData/batch4ReadingUnits.ts';
+import {
+  VC_ROOT2_UNIT,
+  VC_SEM1_UNIT,
+} from './unitsData/batch4VocabUnits.ts';
+import {
+  WR_FUNC2_UNIT,
+  WR_PARA1_UNIT,
+} from './unitsData/batch4WritingUnits.ts';
 import {
   AL_MAFOOL_UNIT,
   AL_MUBTADA_UNIT,
@@ -1376,6 +1392,31 @@ export const ALL_DEFAULT_SKILL_UNITS: readonly SeedUnitDefinition[] = [
   RH_BAYAN_UNIT,
   RH_MAANI_UNIT,
   RH_BADI_UNIT,
+  // سلم القراءة والفهم القرائي (RD: 401..402)
+  RD_COMP1_UNIT,
+  RD_CRIT2_UNIT,
+  // سلم المفردات والثروة اللغوية (VC: 501..502)
+  VC_SEM1_UNIT,
+  VC_ROOT2_UNIT,
+  // سلم الكتابة والتعبير (WR: 601..602)
+  WR_PARA1_UNIT,
+  WR_FUNC2_UNIT,
+  // سلم الفهم السماعي والاستماع (LC: 701..702)
+  LC_ACT1_UNIT,
+  LC_ANAL2_UNIT,
+];
+
+const CROSS_UNIT_PREREQUISITE_LINKS: readonly {
+  prerequisiteCode: string;
+  skillCode: string;
+  strength: 'required' | 'recommended';
+}[] = [
+  { prerequisiteCode: 'RD-U1-08', skillCode: 'RD-U2-01', strength: 'required' },
+  { prerequisiteCode: 'VC-U1-08', skillCode: 'VC-U2-01', strength: 'required' },
+  { prerequisiteCode: 'WR-U1-08', skillCode: 'WR-U2-01', strength: 'required' },
+  { prerequisiteCode: 'LC-U1-08', skillCode: 'LC-U2-01', strength: 'required' },
+  { prerequisiteCode: 'VC-U1-03', skillCode: 'RD-U1-05', strength: 'recommended' },
+  { prerequisiteCode: 'RD-U1-08', skillCode: 'WR-U1-01', strength: 'recommended' },
 ];
 
 let seedPromise: Promise<void> | null = null;
@@ -1613,6 +1654,45 @@ export async function ensureDefaultSkillUnitsSeeded(): Promise<void> {
         const subjectId = subjectIdByCode.get(unitDef.subjectCode);
         if (!subjectId) continue;
         await seedSingleUnit(unitDef, subjectId);
+      }
+
+      // Seed inter-unit & cross-domain prerequisite chains idempotently
+      const linkedCodes = Array.from(
+        new Set(
+          CROSS_UNIT_PREREQUISITE_LINKS.flatMap((link) => [
+            link.prerequisiteCode,
+            link.skillCode,
+          ])
+        )
+      );
+      if (linkedCodes.length > 0) {
+        const linkedSkills = await withDbRetry(() =>
+          db
+            .select({ id: skills.id, skillCode: skills.skillCode })
+            .from(skills)
+            .where(inArray(skills.skillCode, linkedCodes))
+        );
+        const skillIdByCode = new Map<string, number>();
+        for (const row of linkedSkills) {
+          skillIdByCode.set(row.skillCode, row.id);
+        }
+
+        for (const link of CROSS_UNIT_PREREQUISITE_LINKS) {
+          const prereqId = skillIdByCode.get(link.prerequisiteCode);
+          const targetId = skillIdByCode.get(link.skillCode);
+          if (prereqId && targetId && prereqId !== targetId) {
+            await withDbRetry(() =>
+              db
+                .insert(skillPrerequisites)
+                .values({
+                  skillId: targetId,
+                  prerequisiteSkillId: prereqId,
+                  strength: link.strength,
+                })
+                .onConflictDoNothing()
+            );
+          }
+        }
       }
     } catch (error) {
       seedPromise = null;
