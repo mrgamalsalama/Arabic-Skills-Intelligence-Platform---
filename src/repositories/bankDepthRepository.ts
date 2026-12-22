@@ -187,11 +187,13 @@ export async function getBankDepthOverview(): Promise<BankDepthOverviewDto> {
 
     let unitApproved = 0;
     let unitPending = 0;
+    let unitQaPassedPending = 0;
 
     const skillDtos: BankDepthSkillRowDto[] = unitSkills.map((sk) => {
       const st = statsBySkillId.get(sk.id) ?? { approved: 0, pending: 0, qaPassedPending: 0 };
       unitApproved += st.approved;
       unitPending += st.pending;
+      unitQaPassedPending += st.qaPassedPending;
       return {
         skillId: sk.id,
         skillCode: sk.skillCode,
@@ -237,6 +239,7 @@ export async function getBankDepthOverview(): Promise<BankDepthOverviewDto> {
       skillCount: skillDtos.length,
       approvedCount: unitApproved,
       pendingCount: unitPending,
+      qaPassedPendingCount: unitQaPassedPending,
       targetCount: unitTarget,
       completionPercent: unitTarget > 0 ? Math.min(100, Math.round((unitApproved / unitTarget) * 100)) : 0,
       skills: skillDtos,
@@ -855,12 +858,19 @@ ${existingSamplesForAntiDup || 'لا توجد أسئلة سابقة بعد.'}
     generatedPayload = res.data;
     modelName = res.modelName;
   } catch (err: unknown) {
+    const rawMessage = err instanceof Error ? err.message : '';
+    const isQuotaError =
+      rawMessage.includes('429') ||
+      rawMessage.toLowerCase().includes('rate limit') ||
+      rawMessage.toLowerCase().includes('quota') ||
+      rawMessage.includes('RESOURCE_EXHAUSTED');
+
     const errMsg =
-      err instanceof Error
-        ? err.message === 'GEMINI_API_KEY_MISSING'
-          ? 'مفتاح خدمة التوليد الذكي (GEMINI_API_KEY) غير مهيأ في بيئة الخادم.'
-          : err.message
-        : 'تعذّر الاتصال بمحرك التوليد الذكي لإنتاج الدفعة.';
+      rawMessage === 'GEMINI_API_KEY_MISSING'
+        ? 'مفتاح خدمة التوليد الذكي (GEMINI_API_KEY) غير مهيأ في بيئة الخادم.'
+        : isQuotaError
+          ? 'تم بلوغ الحد اليومي أو الدقيقي لطلبات محرك التوليد الذكي (رمز 429). يرجى المحاولة بعد قليل أو ترقية باقة مفتاح التوليد لاستكمال التوليد الفوري.'
+          : rawMessage || 'تعذّر الاتصال بمحرك التوليد الذكي لإنتاج الدفعة.';
 
     await db
       .update(questionProductionBatches)
@@ -1128,6 +1138,7 @@ export async function auditSkillQuestionsQa(skillId: number): Promise<SkillQaAud
 }
 
 export async function bulkApproveBankDepthQuestions(params: {
+  unitId?: number;
   skillId?: number;
   batchId?: number;
   questionIds?: number[];
@@ -1137,6 +1148,17 @@ export async function bulkApproveBankDepthQuestions(params: {
   ipAddress?: string | null;
 }): Promise<BulkApproveQuestionsResponseDto> {
   const conditions = [inArray(questions.reviewStatus, ['pending_review', 'needs_revision'])];
+  if (params.unitId) {
+    const unitSkillRows = await db
+      .select({ id: skills.id })
+      .from(skills)
+      .where(eq(skills.unitId, params.unitId));
+    const unitSkillIds = unitSkillRows.map((s) => s.id);
+    if (unitSkillIds.length === 0) {
+      return { approvedCount: 0, skippedCount: 0, approvedIds: [] };
+    }
+    conditions.push(inArray(questions.skillId, unitSkillIds));
+  }
   if (params.skillId) conditions.push(eq(questions.skillId, params.skillId));
   if (params.batchId) conditions.push(eq(questions.productionBatchId, params.batchId));
   if (params.questionIds && params.questionIds.length > 0) {
@@ -1220,10 +1242,15 @@ export async function bulkApproveBankDepthQuestions(params: {
     actorRole: params.actorRole,
     action: 'question_bank.bulk_approved_published',
     resourceType: 'question',
-    resourceId: params.skillId ? `skill:${params.skillId}` : `count:${eligibleIds.length}`,
+    resourceId: params.unitId
+      ? `unit:${params.unitId}`
+      : params.skillId
+        ? `skill:${params.skillId}`
+        : `count:${eligibleIds.length}`,
     metadataJson: {
       approvedCount: eligibleIds.length,
       skippedCount,
+      unitId: params.unitId ?? null,
       batchId: params.batchId ?? null,
       skillId: params.skillId ?? null,
       onlyQaPassed: params.onlyQaPassed,

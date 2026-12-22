@@ -80,6 +80,7 @@ export function QuestionBankDepthStudio({
   const [generating, setGenerating] = useState(false);
   const [auditing, setAuditing] = useState(false);
   const [bulkApproving, setBulkApproving] = useState(false);
+  const [approvingUnitId, setApprovingUnitId] = useState<number | null>(null);
   const [reviewingId, setReviewingId] = useState<number | null>(null);
   const [openingId, setOpeningId] = useState<number | null>(null);
 
@@ -263,6 +264,39 @@ export function QuestionBankDepthStudio({
     }
   };
 
+  const handleBulkApproveUnit = async (unitId: number, unitTitle: string) => {
+    if (approvingUnitId !== null || !canReview) return;
+    setApprovingUnitId(unitId);
+    setActionBanner(null);
+    try {
+      const res = await apiClient.bulkApproveBankDepthQuestions({
+        unitId,
+        onlyQaPassed: true,
+      });
+      if (res.approvedCount === 0) {
+        setActionBanner({
+          tone: 'error',
+          message: 'لا توجد مسودات مجتازة للفحص الآلي جاهزة للاعتماد في هذه الوحدة حاليًا.',
+        });
+      } else {
+        const msg = `تم اعتماد ونشر (${res.approvedCount}) سؤالًا مجتازًا للفحص الآلي ضمن «${unitTitle}» في البنك المعتمد.`;
+        setActionBanner({ tone: 'success', message: msg });
+        onBankMutated(msg);
+        await Promise.all([
+          loadOverview(),
+          selectedSkillId ? loadSkillDetail(selectedSkillId, batchSize) : Promise.resolve(),
+        ]);
+      }
+    } catch (err) {
+      setActionBanner({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'تعذّر الاعتماد الجماعي لأسئلة الوحدة.',
+      });
+    } finally {
+      setApprovingUnitId(null);
+    }
+  };
+
   const handleReviewSingle = async (
     questionId: number,
     action: 'approve_publish' | 'needs_revision' | 'reject'
@@ -318,6 +352,11 @@ export function QuestionBankDepthStudio({
     if (!skillDetail) return 0;
     return skillDetail.pendingQuestions.filter((q) => q.qaReport.passed).length;
   }, [skillDetail]);
+
+  const activeUnitSummary = useMemo(() => {
+    if (!overview || !skillDetail?.skill.unitId) return null;
+    return overview.units.find((u) => u.unitId === skillDetail.skill.unitId) ?? null;
+  }, [overview, skillDetail]);
 
   const displayedQueueItems: BankDepthQuestionReviewItemDto[] = useMemo(() => {
     if (!skillDetail) return [];
@@ -558,6 +597,26 @@ export function QuestionBankDepthStudio({
 
                     {isExpanded && (
                       <div className="bg-[#FAFAF8] border-t border-slate-100 divide-y divide-slate-100">
+                        {canReview && unit.qaPassedPendingCount > 0 && (
+                          <div className="px-3.5 py-2.5 bg-emerald-50/70 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-emerald-950 tabular-nums">
+                              جاهز للاعتماد في الوحدة: {unit.qaPassedPendingCount} سؤالًا
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleBulkApproveUnit(unit.unitId, unit.title)}
+                              disabled={approvingUnitId !== null}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors disabled:opacity-50 shrink-0 cursor-pointer"
+                            >
+                              {approvingUnitId === unit.unitId ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <ClipboardCheck className="w-3 h-3" />
+                              )}
+                              <span>اعتماد الوحدة</span>
+                            </button>
+                          </div>
+                        )}
                         {unit.skills.map((sk) => {
                           const isSelected = sk.skillId === selectedSkillId;
                           return (
@@ -644,19 +703,43 @@ export function QuestionBankDepthStudio({
                   </div>
 
                   {canReview && (
-                    <button
-                      type="button"
-                      onClick={() => void handleAuditSkill()}
-                      disabled={auditing}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg shrink-0 disabled:opacity-60 cursor-pointer"
-                    >
-                      {auditing ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#0F5C5C]" />
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {activeUnitSummary && activeUnitSummary.qaPassedPendingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleBulkApproveUnit(
+                              activeUnitSummary.unitId,
+                              activeUnitSummary.title
+                            )
+                          }
+                          disabled={approvingUnitId !== null}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-60 cursor-pointer"
+                        >
+                          {approvingUnitId === activeUnitSummary.unitId ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ClipboardCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            اعتماد ونشر مجتازات الوحدة كاملة ({activeUnitSummary.qaPassedPendingCount})
+                          </span>
+                        </button>
                       )}
-                      <span>تدقيق أسئلة المهارة آليًا</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAuditSkill()}
+                        disabled={auditing}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg disabled:opacity-60 cursor-pointer"
+                      >
+                        {auditing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#0F5C5C]" />
+                        )}
+                        <span>تدقيق أسئلة المهارة آليًا</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 

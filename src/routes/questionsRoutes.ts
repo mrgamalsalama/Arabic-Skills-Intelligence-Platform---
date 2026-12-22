@@ -493,14 +493,16 @@ const generateBatchSchema = z.object({
 
 const bulkApproveSchema = z
   .object({
+    unitId: z.number().int().positive().optional(),
     skillId: z.number().int().positive().optional(),
     batchId: z.number().int().positive().optional(),
-    questionIds: z.array(z.number().int().positive()).max(50).optional(),
+    questionIds: z.array(z.number().int().positive()).max(250).optional(),
     onlyQaPassed: z.boolean().default(true),
   })
   .refine(
-    (d) => Boolean(d.skillId || d.batchId || (d.questionIds && d.questionIds.length > 0)),
-    { message: 'يجب تحديد المهارة أو الدفعة أو قائمة الأسئلة المراد اعتمادها.' }
+    (d) =>
+      Boolean(d.unitId || d.skillId || d.batchId || (d.questionIds && d.questionIds.length > 0)),
+    { message: 'يجب تحديد الوحدة أو المهارة أو الدفعة أو قائمة الأسئلة المراد اعتمادها.' }
   );
 
 // GET /api/questions/bank-depth/overview
@@ -641,6 +643,7 @@ questionsRouter.post(
 
     try {
       const result = await bulkApproveBankDepthQuestions({
+        unitId: parsed.data.unitId,
         skillId: parsed.data.skillId,
         batchId: parsed.data.batchId,
         questionIds: parsed.data.questionIds,

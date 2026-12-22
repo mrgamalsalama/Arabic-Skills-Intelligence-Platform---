@@ -590,6 +590,7 @@ export const apiClient = {
     ),
 
   bulkApproveBankDepthQuestions: (input: {
+    unitId?: number;
     skillId?: number;
     batchId?: number;
     questionIds?: number[];
@@ -598,6 +599,7 @@ export const apiClient = {
     apiRequest<BulkApproveQuestionsResponseDto>('/api/questions/bank-depth/approve', {
       method: 'POST',
       body: JSON.stringify({
+        unitId: input.unitId,
         skillId: input.skillId,
         batchId: input.batchId,
         questionIds: input.questionIds,

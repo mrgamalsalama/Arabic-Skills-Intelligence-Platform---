@@ -1057,6 +1057,7 @@ export interface BankDepthUnitSummaryDto {
   skillCount: number;
   approvedCount: number;
   pendingCount: number;
+  qaPassedPendingCount: number;
   targetCount: number;
   completionPercent: number;
   skills: BankDepthSkillRowDto[];

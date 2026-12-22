@@ -526,7 +526,9 @@ export function runArabicQuestionQaGate(
     const minOpts = candidate.questionType === 'true_false' ? 2 : 3;
     const correctOpts = options.filter((o) => o.isCorrect);
     const keyFromAk = String(ak.correctOptionKey ?? ak.correctSegmentKey ?? '');
-    const distinctTexts = new Set(options.map((o) => normalizeArabicForFingerprint(o.optionText)));
+    const distinctTexts = new Set(
+      options.map((o) => o.optionText.trim().replace(/\u0640/g, '').replace(/\s+/g, ' '))
+    );
 
     if (options.length < minOpts) {
       rule3Pass = false;
