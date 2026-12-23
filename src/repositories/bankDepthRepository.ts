@@ -1138,6 +1138,7 @@ export async function auditSkillQuestionsQa(skillId: number): Promise<SkillQaAud
 }
 
 export async function bulkApproveBankDepthQuestions(params: {
+  approveAll?: boolean;
   unitId?: number;
   skillId?: number;
   batchId?: number;
@@ -1148,25 +1149,31 @@ export async function bulkApproveBankDepthQuestions(params: {
   ipAddress?: string | null;
 }): Promise<BulkApproveQuestionsResponseDto> {
   const conditions = [inArray(questions.reviewStatus, ['pending_review', 'needs_revision'])];
-  if (params.unitId) {
-    const unitSkillRows = await db
-      .select({ id: skills.id })
-      .from(skills)
-      .where(eq(skills.unitId, params.unitId));
-    const unitSkillIds = unitSkillRows.map((s) => s.id);
-    if (unitSkillIds.length === 0) {
-      return { approvedCount: 0, skippedCount: 0, approvedIds: [] };
+  if (!params.approveAll) {
+    if (params.unitId) {
+      const unitSkillRows = await db
+        .select({ id: skills.id })
+        .from(skills)
+        .where(eq(skills.unitId, params.unitId));
+      const unitSkillIds = unitSkillRows.map((s) => s.id);
+      if (unitSkillIds.length === 0) {
+        return { approvedCount: 0, skippedCount: 0, approvedIds: [] };
+      }
+      conditions.push(inArray(questions.skillId, unitSkillIds));
     }
-    conditions.push(inArray(questions.skillId, unitSkillIds));
-  }
-  if (params.skillId) conditions.push(eq(questions.skillId, params.skillId));
-  if (params.batchId) conditions.push(eq(questions.productionBatchId, params.batchId));
-  if (params.questionIds && params.questionIds.length > 0) {
-    conditions.push(inArray(questions.id, params.questionIds));
+    if (params.skillId) conditions.push(eq(questions.skillId, params.skillId));
+    if (params.batchId) conditions.push(eq(questions.productionBatchId, params.batchId));
+    if (params.questionIds && params.questionIds.length > 0) {
+      conditions.push(inArray(questions.id, params.questionIds));
+    }
   }
 
   const candidates = await db
-    .select()
+    .select({
+      id: questions.id,
+      qaReportJson: questions.qaReportJson,
+      productionBatchId: questions.productionBatchId,
+    })
     .from(questions)
     .where(and(...conditions))
     .orderBy(asc(questions.id));
@@ -1178,10 +1185,11 @@ export async function bulkApproveBankDepthQuestions(params: {
   const eligibleIds: number[] = [];
   const touchedBatchIds = new Set<number>();
   let skippedCount = 0;
+  const requireQaPass = params.approveAll ? true : params.onlyQaPassed;
 
   for (const q of candidates) {
     const qaPassed = isStoredQaReport(q.qaReportJson) ? q.qaReportJson.passed : false;
-    if (params.onlyQaPassed && !qaPassed) {
+    if (requireQaPass && !qaPassed) {
       skippedCount += 1;
       continue;
     }
@@ -1194,46 +1202,66 @@ export async function bulkApproveBankDepthQuestions(params: {
   }
 
   const now = new Date();
-  await db
-    .update(questions)
-    .set({
-      reviewStatus: 'approved',
-      publishStatus: 'published',
-      reviewedByUserId: params.actorUserId,
-      updatedAt: now,
-    })
-    .where(inArray(questions.id, eligibleIds));
-
-  // Refresh approvedCount & status on any affected production batches
-  for (const bId of touchedBatchIds) {
-    const batchQuestions = await db
-      .select({
-        reviewStatus: questions.reviewStatus,
-        publishStatus: questions.publishStatus,
-      })
-      .from(questions)
-      .where(eq(questions.productionBatchId, bId));
-
-    const approvedInBatch = batchQuestions.filter(
-      (q) => q.reviewStatus === 'approved' && q.publishStatus === 'published'
-    ).length;
-    const allDone =
-      batchQuestions.length > 0 &&
-      batchQuestions.every(
-        (q) =>
-          (q.reviewStatus === 'approved' && q.publishStatus === 'published') ||
-          q.reviewStatus === 'rejected'
-      );
-
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < eligibleIds.length; i += CHUNK_SIZE) {
+    const slice = eligibleIds.slice(i, i + CHUNK_SIZE);
     await db
-      .update(questionProductionBatches)
+      .update(questions)
       .set({
-        approvedCount: approvedInBatch,
-        status: allDone ? 'approved' : 'partially_approved',
+        reviewStatus: 'approved',
+        publishStatus: 'published',
         reviewedByUserId: params.actorUserId,
         updatedAt: now,
       })
-      .where(eq(questionProductionBatches.id, bId));
+      .where(inArray(questions.id, slice));
+  }
+
+  // Refresh approvedCount & status on any affected production batches cleanly
+  const batchIdList = Array.from(touchedBatchIds);
+  if (batchIdList.length > 0) {
+    const byBatch = new Map<number, Array<{ reviewStatus: string; publishStatus: string }>>();
+    for (let i = 0; i < batchIdList.length; i += CHUNK_SIZE) {
+      const batchSlice = batchIdList.slice(i, i + CHUNK_SIZE);
+      const rows = await db
+        .select({
+          productionBatchId: questions.productionBatchId,
+          reviewStatus: questions.reviewStatus,
+          publishStatus: questions.publishStatus,
+        })
+        .from(questions)
+        .where(inArray(questions.productionBatchId, batchSlice));
+
+      for (const r of rows) {
+        if (!r.productionBatchId) continue;
+        const arr = byBatch.get(r.productionBatchId) ?? [];
+        arr.push({ reviewStatus: r.reviewStatus, publishStatus: r.publishStatus });
+        byBatch.set(r.productionBatchId, arr);
+      }
+    }
+
+    for (const bId of batchIdList) {
+      const batchQuestions = byBatch.get(bId) ?? [];
+      const approvedInBatch = batchQuestions.filter(
+        (q) => q.reviewStatus === 'approved' && q.publishStatus === 'published'
+      ).length;
+      const allDone =
+        batchQuestions.length > 0 &&
+        batchQuestions.every(
+          (q) =>
+            (q.reviewStatus === 'approved' && q.publishStatus === 'published') ||
+            q.reviewStatus === 'rejected'
+        );
+
+      await db
+        .update(questionProductionBatches)
+        .set({
+          approvedCount: approvedInBatch,
+          status: allDone ? 'approved' : 'partially_approved',
+          reviewedByUserId: params.actorUserId,
+          updatedAt: now,
+        })
+        .where(eq(questionProductionBatches.id, bId));
+    }
   }
 
   await db.insert(auditLogs).values({
@@ -1242,18 +1270,21 @@ export async function bulkApproveBankDepthQuestions(params: {
     actorRole: params.actorRole,
     action: 'question_bank.bulk_approved_published',
     resourceType: 'question',
-    resourceId: params.unitId
-      ? `unit:${params.unitId}`
-      : params.skillId
-        ? `skill:${params.skillId}`
-        : `count:${eligibleIds.length}`,
+    resourceId: params.approveAll
+      ? 'all'
+      : params.unitId
+        ? `unit:${params.unitId}`
+        : params.skillId
+          ? `skill:${params.skillId}`
+          : `count:${eligibleIds.length}`,
     metadataJson: {
+      approveAll: Boolean(params.approveAll),
       approvedCount: eligibleIds.length,
       skippedCount,
       unitId: params.unitId ?? null,
       batchId: params.batchId ?? null,
       skillId: params.skillId ?? null,
-      onlyQaPassed: params.onlyQaPassed,
+      onlyQaPassed: requireQaPass,
     },
     ipAddress: params.ipAddress ?? null,
   });

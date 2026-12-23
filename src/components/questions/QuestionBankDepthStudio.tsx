@@ -81,6 +81,8 @@ export function QuestionBankDepthStudio({
   const [auditing, setAuditing] = useState(false);
   const [bulkApproving, setBulkApproving] = useState(false);
   const [approvingUnitId, setApprovingUnitId] = useState<number | null>(null);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [confirmApproveAll, setConfirmApproveAll] = useState(false);
   const [reviewingId, setReviewingId] = useState<number | null>(null);
   const [openingId, setOpeningId] = useState<number | null>(null);
 
@@ -297,6 +299,44 @@ export function QuestionBankDepthStudio({
     }
   };
 
+  const handleBulkApproveAll = async () => {
+    if (approvingAll || !canReview) return;
+    setApprovingAll(true);
+    setConfirmApproveAll(false);
+    setActionBanner(null);
+    try {
+      const res = await apiClient.bulkApproveBankDepthQuestions({
+        approveAll: true,
+        onlyQaPassed: true,
+      });
+      if (res.approvedCount === 0) {
+        setActionBanner({
+          tone: 'error',
+          message: 'لا توجد مسودات مجتازة للفحص الآلي بانتظار الاعتماد حاليًا.',
+        });
+      } else {
+        const skippedNote =
+          res.skippedCount > 0
+            ? ` (وتم تخطي ${res.skippedCount.toLocaleString('ar-EG')} سؤالًا غير مجتاز للفحص الآلي).`
+            : '.';
+        const msg = `تم اعتماد ونشر (${res.approvedCount.toLocaleString('ar-EG')}) سؤالًا مجتازًا للفحص الآلي عبر جميع الوحدات دفعة واحدة${skippedNote}`;
+        setActionBanner({ tone: 'success', message: msg });
+        onBankMutated(msg);
+        await Promise.all([
+          loadOverview(),
+          selectedSkillId ? loadSkillDetail(selectedSkillId, batchSize) : Promise.resolve(),
+        ]);
+      }
+    } catch (err) {
+      setActionBanner({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'تعذّر الاعتماد الجماعي لجميع الأسئلة.',
+      });
+    } finally {
+      setApprovingAll(false);
+    }
+  };
+
   const handleReviewSingle = async (
     questionId: number,
     action: 'approve_publish' | 'needs_revision' | 'reject'
@@ -447,6 +487,48 @@ export function QuestionBankDepthStudio({
                 {overview.totals.completionPercent}%
               </strong>
             </div>
+            {canReview && overview.totals.totalPendingQuestions > 0 && !confirmApproveAll && (
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => setConfirmApproveAll(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                {approvingAll ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {approvingAll
+                    ? 'جارٍ اعتماد ونشر الكل...'
+                    : `اعتماد ونشر الكل (${overview.totals.totalPendingQuestions.toLocaleString('ar-EG')})`}
+                </span>
+              </button>
+            )}
+            {canReview && confirmApproveAll && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200">
+                <span className="text-xs font-medium text-emerald-900">
+                  تأكيد نشر جميع المجتازة للفحص الآلي؟
+                </span>
+                <button
+                  type="button"
+                  disabled={approvingAll}
+                  onClick={() => void handleBulkApproveAll()}
+                  className="px-2.5 py-1 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-md cursor-pointer"
+                >
+                  تأكيد
+                </button>
+                <button
+                  type="button"
+                  disabled={approvingAll}
+                  onClick={() => setConfirmApproveAll(false)}
+                  className="px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {

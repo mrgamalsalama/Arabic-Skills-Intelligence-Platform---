@@ -3,9 +3,11 @@ import {
   CheckCircle2,
   FileArchive,
   FileCheck2,
+  Loader2,
   Plus,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -80,6 +82,8 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
   const [editorQuestion, setEditorQuestion] = useState<QuestionDto | null | undefined>(undefined);
   const [aiDraftModalOpen, setAiDraftModalOpen] = useState(false);
   const [qtiImportModalOpen, setQtiImportModalOpen] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [confirmApproveAll, setConfirmApproveAll] = useState(false);
 
   useEffect(() => {
     setSkillFilter(initialSkillId ? String(initialSkillId) : 'all');
@@ -225,6 +229,41 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
     );
     void loadMeta();
     void loadQuestions();
+  };
+
+  const handleBulkApproveAllPending = async () => {
+    if (!canReview || approvingAll) return;
+    setApprovingAll(true);
+    setConfirmApproveAll(false);
+    setError(null);
+    setFeedbackNotice(null);
+    try {
+      const res = await apiClient.bulkApproveBankDepthQuestions({
+        approveAll: true,
+        onlyQaPassed: true,
+      });
+      if (res.approvedCount === 0) {
+        setFeedbackNotice(
+          'لا توجد مسودات مجتازة للفحص الآلي بانتظار الاعتماد حاليًا.'
+        );
+      } else {
+        const skippedNote =
+          res.skippedCount > 0
+            ? ` (وتم تخطي ${res.skippedCount} سؤالًا غير مجتاز للفحص الآلي لمراجعته يدويًا).`
+            : '.';
+        setFeedbackNotice(
+          `تم اعتماد ونشر (${res.approvedCount}) سؤالًا مجتازًا للفحص الآلي عبر جميع المهارات دفعة واحدة${skippedNote}`
+        );
+        await Promise.all([loadMeta(), loadQuestions()]);
+        setDepthRefreshSignal((n) => n + 1);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'تعذّر اعتماد ونشر جميع الأسئلة دفعة واحدة.'
+      );
+    } finally {
+      setApprovingAll(false);
+    }
   };
 
   const resetFilters = () => {
@@ -411,7 +450,10 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
 
       {/* Segmented Review Queue Tabs (Super Admin & Academic Supervisor) */}
       {canReview && (
-        <section aria-label="قائمة المراجعة التربوية">
+        <section
+          aria-label="قائمة المراجعة التربوية"
+          className="flex flex-wrap items-center justify-between gap-3"
+        >
           <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
             {[
               { id: 'all' as QueueTab, label: `الكل (${summary?.totals.total ?? questions.length})` },
@@ -446,6 +488,50 @@ export function QuestionBankView({ initialSkillId, initialUnitId }: QuestionBank
               </button>
             ))}
           </div>
+
+          {(summary?.totals.pendingReview ?? 0) > 0 && !confirmApproveAll && (
+            <button
+              type="button"
+              disabled={approvingAll}
+              onClick={() => setConfirmApproveAll(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 rounded-xl shadow-xs cursor-pointer"
+            >
+              {approvingAll ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-4 h-4" />
+              )}
+              <span>
+                {approvingAll
+                  ? 'جارٍ اعتماد ونشر الأسئلة...'
+                  : `اعتماد ونشر كل المجتازة للفحص (${summary?.totals.pendingReview ?? 0})`}
+              </span>
+            </button>
+          )}
+
+          {confirmApproveAll && (
+            <div className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200">
+              <span className="text-xs font-medium text-emerald-900">
+                تأكيد اعتماد ونشر جميع الأسئلة المجتازة للفحص الآلي دفعة واحدة؟
+              </span>
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => void handleBulkApproveAllPending()}
+                className="px-3 py-1 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg cursor-pointer"
+              >
+                تأكيد النشر
+              </button>
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => setConfirmApproveAll(false)}
+                className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          )}
         </section>
       )}
 

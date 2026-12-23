@@ -493,6 +493,7 @@ const generateBatchSchema = z.object({
 
 const bulkApproveSchema = z
   .object({
+    approveAll: z.boolean().optional(),
     unitId: z.number().int().positive().optional(),
     skillId: z.number().int().positive().optional(),
     batchId: z.number().int().positive().optional(),
@@ -501,7 +502,13 @@ const bulkApproveSchema = z
   })
   .refine(
     (d) =>
-      Boolean(d.unitId || d.skillId || d.batchId || (d.questionIds && d.questionIds.length > 0)),
+      Boolean(
+        d.approveAll ||
+          d.unitId ||
+          d.skillId ||
+          d.batchId ||
+          (d.questionIds && d.questionIds.length > 0)
+      ),
     { message: 'يجب تحديد الوحدة أو المهارة أو الدفعة أو قائمة الأسئلة المراد اعتمادها.' }
   );
 
@@ -643,11 +650,12 @@ questionsRouter.post(
 
     try {
       const result = await bulkApproveBankDepthQuestions({
+        approveAll: parsed.data.approveAll,
         unitId: parsed.data.unitId,
         skillId: parsed.data.skillId,
         batchId: parsed.data.batchId,
         questionIds: parsed.data.questionIds,
-        onlyQaPassed: parsed.data.onlyQaPassed,
+        onlyQaPassed: parsed.data.approveAll ? true : parsed.data.onlyQaPassed,
         actorUserId: req.authUser!.id,
         actorRole: access.actorRole,
         ipAddress: extractClientIp(req),
