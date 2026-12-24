@@ -1446,16 +1446,34 @@ export const masarAttempts = pgTable(
       >()
       .notNull()
       .default([]),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    isInvalidated: boolean('is_invalidated').notNull().default(false),
+    invalidationCategory: text('invalidation_category'), // rapid_guessing | technical_outage | camera_issue | integrity_breach | admin_override
+    invalidationReasonAr: text('invalidation_reason_ar'),
+    invalidatedByUserId: integer('invalidated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    invalidatedAt: timestamp('invalidated_at', { withTimezone: true }),
+    retestRequestedByUserId: integer('retest_requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    retestRequestNoteAr: text('retest_request_note_ar'),
+    retestRequestedAt: timestamp('retest_requested_at', { withTimezone: true }),
     startedAt: timestamp('started_at', { withTimezone: true }),
     completedAt: timestamp('completed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex('uq_masar_attempts_session_student').on(table.sessionId, table.studentUserId),
+    uniqueIndex('uq_masar_attempts_session_student_num').on(
+      table.sessionId,
+      table.studentUserId,
+      table.attemptNumber
+    ),
     index('idx_masar_attempts_org_window').on(table.organizationId, table.windowId),
     index('idx_masar_attempts_student').on(table.studentUserId, table.status),
     index('idx_masar_attempts_session_status').on(table.sessionId, table.status),
+    index('idx_masar_attempts_org_invalidated').on(table.organizationId, table.isInvalidated),
   ]
 );
 

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  BookOpenCheck,
   Building2,
   Calendar,
   Camera,
@@ -10,6 +11,7 @@ import {
   Lock,
   Plus,
   Radio,
+  RotateCcw,
   Scale,
   Search,
   Settings2,
@@ -49,6 +51,8 @@ import {
   MasarSchoolA4ReportModal,
   MasarStudentA4ReportModal,
 } from '../masar/MasarPrintableReportModal.tsx';
+import { MasarStandardsGuidePanel } from '../masar/MasarStandardsGuidePanel.tsx';
+import { MasarRetestGovernancePanel } from '../masar/MasarRetestGovernancePanel.tsx';
 
 interface MasarViewProps {
   onStartPracticeSkill?: (skillId: number) => void;
@@ -60,7 +64,9 @@ type MasarTab =
   | 'calibration'
   | 'school_settings'
   | 'teacher_sessions'
+  | 'retest_governance'
   | 'analytics'
+  | 'standards'
   | 'student';
 
 export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) => {
@@ -94,6 +100,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
   const [windows, setWindows] = useState<MasarWindowDto[]>([]);
   const [classrooms, setClassrooms] = useState<ClassroomDto[]>([]);
   const [sessions, setSessions] = useState<MasarProctorSessionDto[]>([]);
+  const [pendingRetestCount, setPendingRetestCount] = useState(0);
   const [loadingOrgData, setLoadingOrgData] = useState(false);
 
   // Super Admin org matrix
@@ -206,14 +213,16 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
         const firstCompleted = stuRes.history.find((h) => h.status === 'completed');
         setSelectedHistoryId(firstCompleted?.id ?? stuRes.history[0]?.id ?? null);
       } else {
-        const [winRes, clsRes, sesRes] = await Promise.all([
+        const [winRes, clsRes, sesRes, govRes] = await Promise.all([
           apiClient.listMasarWindows(activeOrgId),
           apiClient.listClassrooms(activeOrgId).catch(() => ({ classrooms: [] as ClassroomDto[] })),
           apiClient.listMasarSessions(activeOrgId).catch(() => ({ sessions: [] as MasarProctorSessionDto[] })),
+          apiClient.getMasarRetestGovernance(activeOrgId).catch(() => null),
         ]);
         setWindows(winRes.windows);
         setClassrooms(clsRes.classrooms);
         setSessions(sesRes.sessions);
+        setPendingRetestCount(govRes?.overview.summary.pendingRequestsCount ?? 0);
 
         const activeWin =
           winRes.windows.find((w: MasarWindowDto) => w.status === 'active') ?? winRes.windows[0];
@@ -635,6 +644,26 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
               type="button"
               onClick={() => {
                 setSelectedLiveSessionId(null);
+                setActiveTab('retest_governance');
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors tabular-nums ${
+                activeTab === 'retest_governance'
+                  ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <RotateCcw className="w-4 h-4" />
+              {pendingRetestCount > 0
+                ? `حوكمة إعادة الاختبار (${pendingRetestCount})`
+                : 'حوكمة إعادة الاختبار'}
+            </button>
+          )}
+
+          {(isSchoolAdmin || isTeacher) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedLiveSessionId(null);
                 setActiveTab('analytics');
               }}
               className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors ${
@@ -647,6 +676,52 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
               تقارير النمو والمصفوفة الرباعية
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedLiveSessionId(null);
+              setActiveTab('standards');
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors ${
+              activeTab === 'standards'
+                ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpenCheck className="w-4 h-4" />
+            معايير التقييم والاعتمادية
+          </button>
+        </div>
+      )}
+
+      {/* Student Role Compact Switcher (Sessions/Reports vs Official Standards Guide) */}
+      {isStudentView && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('student')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors ${
+              activeTab === 'student'
+                ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            جلساتي وتقارير النمو
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('standards')}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors ${
+              activeTab === 'standards'
+                ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <BookOpenCheck className="w-4 h-4" />
+            دليل معايير التقييم
+          </button>
         </div>
       )}
 
@@ -1082,6 +1157,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
             <MasarLiveRadarPanel
               organizationId={activeOrgId}
               sessionId={selectedLiveSessionId}
+              canAuthorizeRetest={isSchoolAdmin}
               onSessionUpdated={() => void loadOrgWorkspace()}
               onClosePanel={() => setSelectedLiveSessionId(null)}
             />
@@ -1324,6 +1400,16 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
       {activeTab === 'calibration' && isRealSuperAdmin && <MasarCalibrationStudioPanel />}
 
       {/* ===================================================================== */}
+      {/* TAB 3B: Stage A Re-Test Governance & Soft Invalidation                */}
+      {/* ===================================================================== */}
+      {activeTab === 'retest_governance' && (isSchoolAdmin || isTeacher) && activeOrgId && (
+        <MasarRetestGovernancePanel
+          organizationId={activeOrgId}
+          onGovernanceChanged={() => void loadOrgWorkspace()}
+        />
+      )}
+
+      {/* ===================================================================== */}
       {/* TAB 4: Teacher & School Growth Analytics + Quadrant                   */}
       {/* ===================================================================== */}
       {activeTab === 'analytics' && (isSchoolAdmin || isTeacher) && activeOrgId && (
@@ -1342,9 +1428,16 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
       )}
 
       {/* ===================================================================== */}
+      {/* TAB 4B: International Standards & Stage Blueprints Guide (All Roles)  */}
+      {/* ===================================================================== */}
+      {activeTab === 'standards' && (
+        <MasarStandardsGuidePanel organizationName={config?.organizationName ?? null} />
+      )}
+
+      {/* ===================================================================== */}
       {/* TAB 5: Student View — Passcode Entry + Longitudinal Growth Report     */}
       {/* ===================================================================== */}
-      {isStudentView && (
+      {isStudentView && activeTab === 'student' && (
         <div className="space-y-6">
           {!config?.effectiveEnabled ? (
             <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">

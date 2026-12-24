@@ -24,8 +24,10 @@ import {
   createMasarProctorSession,
   getLiveMasarSessionRadar,
   getMasarOrgConfig,
+  getMasarRetestGovernanceOverview,
   getOrganizationMasarAnalytics,
   getStudentMasarHistory,
+  invalidateMasarAttemptAndAuthorizeRetest,
   joinMasarSessionWithPasscode,
   listAllMasarOrgConfigsForSuperAdmin,
   listMasarSessionsForOrg,
@@ -34,6 +36,7 @@ import {
   listSnapshotsForAttempt,
   recordMasarHeartbeat,
   recordMasarIntegrityEvent,
+  requestMasarAttemptRetest,
   setPlatformMasarEnabled,
   submitMasarAnswer,
   updateMasarSessionPasscode,
@@ -53,6 +56,7 @@ import type {
   MasarCalibrationStatus,
   MasarDomainCode,
   MasarIntegrityEventType,
+  MasarInvalidationCategory,
   MasarSessionStatus,
   MasarTerm,
   MasarTestMode,
@@ -175,6 +179,9 @@ function sendKnownMasarError(res: Parameters<Parameters<typeof masarOrgRouter.ge
     ['ATTEMPT_SUSPENDED:', 423],
     ['SESSION_CLOSED:', 409],
     ['SESSION_NOT_FOUND:', 404],
+    ['NOT_FOUND:', 404],
+    ['ALREADY_INVALIDATED:', 409],
+    ['ATTEMPT_INVALIDATED:', 409],
     ['FORBIDDEN:', 403],
   ];
   for (const [prefix, status] of prefixed) {
@@ -278,6 +285,26 @@ const heartbeatSchema = z.object({
   triggerType: z.enum(['entry', 'periodic', 'violation']).optional(),
   brightnessScore: z.number().min(0).max(255).optional(),
   isDarkFrame: z.boolean().optional(),
+});
+
+const retestRequestSchema = z.object({
+  noteAr: z
+    .string()
+    .trim()
+    .min(5, 'يرجى توضيح سبب طلب إعادة الاختبار في 5 أحرف على الأقل.')
+    .max(400, 'الملاحظة طويلة جدًا (الحد الأقصى 400 حرف).'),
+});
+
+const invalidateRetestSchema = z.object({
+  category: z.enum([
+    'rapid_guessing',
+    'technical_outage',
+    'camera_issue',
+    'integrity_breach',
+    'admin_override',
+  ]),
+  reasonAr: z.string().trim().max(500, 'السبب يجب ألا يتجاوز 500 حرف.').optional(),
+  reopenSessionIfClosed: z.boolean().optional(),
 });
 
 // ============================================================================
@@ -1129,6 +1156,126 @@ masarOrgRouter.get(
         actorRole: req.tenant!.role,
       });
       return res.json({ report });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+// ============================================================================
+// 5. Stage A: Re-Test Governance & Soft Invalidation
+//    - Overview & Teacher Review Requests: Proctors (teacher scoped to own classrooms)
+//    - Final Invalidation & Re-Test Authorization: STRICTLY School Admin & Academic Supervisor
+// ============================================================================
+
+masarOrgRouter.get(
+  '/retest-governance',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    if (!isProctorRole(role)) {
+      return res.status(403).json({
+        error: 'لوحة حوكمة إعادة الاختبار متاحة لإدارة المدرسة والمشرف الأكاديمي والمعلمين فقط.',
+      });
+    }
+
+    try {
+      const overview = await getMasarRetestGovernanceOverview({
+        organizationId: req.tenant!.organizationId,
+        onlyTeacherUserId: role === 'teacher' ? req.authUser!.id : undefined,
+      });
+      return res.json({
+        overview,
+        canAuthorizeRetest: isSchoolGovernanceRole(role),
+      });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/attempts/:attemptId/request-retest',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const attemptId = Number(req.params.attemptId);
+    if (!Number.isInteger(attemptId) || attemptId <= 0) {
+      return res.status(400).json({ error: 'معرّف المحاولة غير صالح.' });
+    }
+
+    const role = req.tenant!.role;
+    if (!isProctorRole(role)) {
+      return res.status(403).json({
+        error: 'رفع طلبات مراجعة إعادة الاختبار متاح للمعلمين وإدارة المدرسة فقط.',
+      });
+    }
+
+    const parsed = retestRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'يرجى كتابة سبب واضح لطلب إعادة الاختبار.',
+      });
+    }
+
+    try {
+      const result = await requestMasarAttemptRetest({
+        organizationId: req.tenant!.organizationId,
+        attemptId,
+        noteAr: parsed.data.noteAr,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json(result);
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/attempts/:attemptId/invalidate-retest',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const attemptId = Number(req.params.attemptId);
+    if (!Number.isInteger(attemptId) || attemptId <= 0) {
+      return res.status(400).json({ error: 'معرّف المحاولة غير صالح.' });
+    }
+
+    const role = req.tenant!.role;
+    // Strict Governance Policy: ONLY School Admin, Academic Supervisor, or Platform Super Admin
+    if (!isSchoolGovernanceRole(role)) {
+      return res.status(403).json({
+        error:
+          'إلغاء صلاحية المحاولة وإتاحة إعادة اختبار «مسار» صلاحية حصرية لإدارة المدرسة والمشرف الأكاديمي فقط. يمكنك رفع طلب مراجعة للإدارة بدلًا من ذلك.',
+      });
+    }
+
+    const parsed = invalidateRetestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات إلغاء المحاولة غير صالحة.',
+      });
+    }
+
+    try {
+      const result = await invalidateMasarAttemptAndAuthorizeRetest({
+        organizationId: req.tenant!.organizationId,
+        attemptId,
+        category: parsed.data.category as MasarInvalidationCategory,
+        reasonAr: parsed.data.reasonAr,
+        reopenSessionIfClosed: parsed.data.reopenSessionIfClosed ?? true,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json(result);
     } catch (error: unknown) {
       return sendKnownMasarError(res, error);
     }

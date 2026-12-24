@@ -28,7 +28,42 @@ export type MasarIntegrityEventType =
   | 'rapid_guessing_alert'
   | 'auto_suspended'
   | 'teacher_resumed'
-  | 'teacher_terminated';
+  | 'teacher_terminated'
+  | 'retest_requested'
+  | 'attempt_invalidated';
+
+export type MasarInvalidationCategory =
+  | 'rapid_guessing'
+  | 'technical_outage'
+  | 'camera_issue'
+  | 'integrity_breach'
+  | 'admin_override';
+
+export const MASAR_INVALIDATION_CATEGORY_LABELS: Record<
+  MasarInvalidationCategory,
+  { labelAr: string; defaultReasonAr: string }
+> = {
+  rapid_guessing: {
+    labelAr: 'تخمين عشوائي سريع مؤكد',
+    defaultReasonAr: 'أُلغيت المحاولة لثبوت الاندفاع العشوائي السريع في الإجابات بما يؤثر في صدق القياس.',
+  },
+  technical_outage: {
+    labelAr: 'انقطاع اتصال أو عطل تقني',
+    defaultReasonAr: 'أُلغيت المحاولة بسبب عطل تقني أو انقطاع شبكة غير مقصود أثناء الجلسة وتُتاح الإعادة.',
+  },
+  camera_issue: {
+    labelAr: 'خلل كاميرا أو بيئة غير مناسبة',
+    defaultReasonAr: 'أُلغيت المحاولة بسبب تعذّر التحقق المستقر عبر الكاميرا خلال الاختبار.',
+  },
+  integrity_breach: {
+    labelAr: 'مخالفة نزاهة تستدعي الإعادة بإشراف',
+    defaultReasonAr: 'أُلغيت المحاولة لتجاوز ضوابط النزاهة وتُعاد تحت إشراف مباشر من المعلم.',
+  },
+  admin_override: {
+    labelAr: 'قرار إداري / إشرافي معتمد',
+    defaultReasonAr: 'أُلغيت المحاولة بقرار موثّق من إدارة المدرسة أو المشرف الأكاديمي لإتاحة إعادة القياس.',
+  },
+};
 
 export const MASAR_SCALE_MIN = 140;
 export const MASAR_SCALE_MAX = 260;
@@ -179,6 +214,16 @@ export const MASAR_INTEGRITY_EVENT_LABELS: Record<
   },
   teacher_terminated: {
     labelAr: 'إنهاء المحاولة وإغلاقها بواسطة المعلم',
+    severity: 'critical',
+    countsAsViolation: false,
+  },
+  retest_requested: {
+    labelAr: 'طلب مراجعة لإعادة الاختبار مرفوع للإدارة',
+    severity: 'warning',
+    countsAsViolation: false,
+  },
+  attempt_invalidated: {
+    labelAr: 'إلغاء صلاحية المحاولة وإتاحة إعادة الاختبار بقرار إداري',
     severity: 'critical',
     countsAsViolation: false,
   },
@@ -713,6 +758,10 @@ export interface MasarLiveStudentRadarDto {
   cameraActive: boolean;
   fullscreenActive: boolean;
   suspendedReasonAr: string | null;
+  attemptNumber: number;
+  isInvalidated: boolean;
+  retestRequested: boolean;
+  retestRequestNoteAr: string | null;
   lastHeartbeatAt: string | null;
   latestSnapshot: MasarSnapshotDto | null;
   recentEvents: MasarIntegrityEventDto[];
@@ -787,8 +836,61 @@ export interface MasarAttemptSummaryDto {
     priority: 'remediate' | 'ready_now' | 'enrich';
     reasonAr: string;
   }>;
+  attemptNumber: number;
+  isInvalidated: boolean;
+  invalidationCategory: MasarInvalidationCategory | null;
+  invalidationReasonAr: string | null;
+  retestRequested: boolean;
+  retestRequestNoteAr: string | null;
   startedAt: string | null;
   completedAt: string | null;
+}
+
+export interface MasarRetestGovernanceItemDto {
+  attemptId: number;
+  attemptNumber: number;
+  sessionId: number;
+  sessionTitleAr: string;
+  sessionStatus: MasarSessionStatus;
+  windowTitleAr: string;
+  classroomId: number;
+  classroomName: string;
+  studentUserId: number;
+  studentName: string;
+  studentEmail: string;
+  gradeLevel: number;
+  status: MasarAttemptStatus;
+  answeredCount: number;
+  targetQuestionCount: number;
+  finalScaleScore: number | null;
+  currentScaleScore: number;
+  rapidGuessCount: number;
+  rapidGuessFlag: boolean;
+  violationCount: number;
+  suspendCount: number;
+  isInvalidated: boolean;
+  invalidationCategory: MasarInvalidationCategory | null;
+  invalidationCategoryLabelAr: string | null;
+  invalidationReasonAr: string | null;
+  invalidatedByName: string | null;
+  invalidatedAt: string | null;
+  retestRequested: boolean;
+  retestRequestedByName: string | null;
+  retestRequestNoteAr: string | null;
+  retestRequestedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+}
+
+export interface MasarRetestGovernanceOverviewDto {
+  summary: {
+    pendingRequestsCount: number;
+    flaggedCandidatesCount: number;
+    invalidatedArchiveCount: number;
+  };
+  pendingRequests: MasarRetestGovernanceItemDto[];
+  flaggedCandidates: MasarRetestGovernanceItemDto[];
+  invalidatedArchive: MasarRetestGovernanceItemDto[];
 }
 
 export interface MasarStudentJoinResponseDto {
@@ -1126,4 +1228,383 @@ export interface MasarPrintableStudentReportDto {
     completedAt: string | null;
   }>;
 }
+
+// ============================================================================
+// International Assessment Standards & Stage-Specific Developmental Blueprints
+// (Aligned with AERA/APA/NCME, NWEA MAP Growth, PIRLS, PISA & Arabic Frameworks)
+// ============================================================================
+
+export type MasarStageKey = '1-3' | '4-6' | '7-9' | '10-12';
+
+export interface MasarStageBlueprint {
+  stageKey: MasarStageKey;
+  labelAr: string;
+  gradesRangeAr: string;
+  referenceFrameworkAr: string;
+  linguisticFocusAr: string;
+  wordCountTargetAr: string;
+  tashkeelPolicyAr: string;
+  curriculumScopeAr: string;
+  weights: Record<MasarDomainCode, number>;
+}
+
+export const MASAR_STAGE_BLUEPRINTS: Record<MasarStageKey, MasarStageBlueprint> = {
+  '1-3': {
+    stageKey: '1-3',
+    labelAr: 'الطفولة المبكرة (التأسيس)',
+    gradesRangeAr: 'الصفوف 1 – 3 الابتدائية',
+    referenceFrameworkAr: 'مواءمة PIRLS التأسيسية + مقياس النمو الرأسي (140–195)',
+    linguisticFocusAr: 'الوعي الصوتي، الطلاقة القرائية، المعنى الصريح، الجملة المفيدة، والإملاء الوظيفي الأساسي.',
+    wordCountTargetAr: '10 – 25 كلمة في النص القصير',
+    tashkeelPolicyAr: 'تشكيل كامل واضح للجمل والكلمات المفتاحية',
+    curriculumScopeAr: 'قراءة وكتابة وإملاء ومبادئ أقسام الكلمة فقط (استبعاد البلاغة والصرف المتقدم)',
+    weights: {
+      reading: 0.45,
+      vocabulary: 0.20,
+      structures: 0.10,
+      writing_comm: 0.25,
+    },
+  },
+  '4-6': {
+    stageKey: '4-6',
+    labelAr: 'المرحلة الابتدائية العليا',
+    gradesRangeAr: 'الصفوف 4 – 6 الابتدائية',
+    referenceFrameworkAr: 'مواءمة PIRLS + نافس الابتدائية + مقياس النمو (175–220)',
+    linguisticFocusAr: 'الفهم الصريح والضمني، الترادف والتضاد والسياق، أركان الجملة الاسمية والفعلية، وقواعد الإملاء المنظم.',
+    wordCountTargetAr: '25 – 60 كلمة للفقرة القصيرة',
+    tashkeelPolicyAr: 'تشكيل وظيفي لأواخر الكلمات والمواضع المؤثرة في المعنى',
+    curriculumScopeAr: 'نحو وظيفي وإملاء وفهم وثروة لغوية (استبعاد البلاغة في الرابع والخامس)',
+    weights: {
+      reading: 0.35,
+      vocabulary: 0.25,
+      structures: 0.20,
+      writing_comm: 0.20,
+    },
+  },
+  '7-9': {
+    stageKey: '7-9',
+    labelAr: 'المرحلة المتوسطة',
+    gradesRangeAr: 'الصفوف 7 – 9 المتوسطة',
+    referenceFrameworkAr: 'مواءمة PISA المبكرة + نافس المتوسطة + مقياس النمو (200–240)',
+    linguisticFocusAr: 'التمييز بين الحقيقة والرأي، الجذور والاشتقاق، التراكيب المتممة والمنصوبات، والكتابة التفسيرية والإقناعية.',
+    wordCountTargetAr: '60 – 140 كلمة للنصوص التحليلية',
+    tashkeelPolicyAr: 'ضبط نحوي وإعرابي دقيق لمواضع القياس واللبس',
+    curriculumScopeAr: 'نحو + صرف + مدخل بلاغي + تحليل نصوص معلوماتية وأدبية',
+    weights: {
+      reading: 0.30,
+      vocabulary: 0.20,
+      structures: 0.30,
+      writing_comm: 0.20,
+    },
+  },
+  '10-12': {
+    stageKey: '10-12',
+    labelAr: 'المرحلة الثانوية',
+    gradesRangeAr: 'الصفوف 10 – 12 الثانوية',
+    referenceFrameworkAr: 'مواءمة PISA الكاملة + إطارات الكفاءة اللغوية العليا (220–260)',
+    linguisticFocusAr: 'تقويم الحجج والنصوص المتعددة، الأساليب البلاغية والتذوق الأدبي، النحو والصرف المتقدم، والكتابة المهنية النقدية.',
+    wordCountTargetAr: '100 – 220 كلمة للنصوص المركّبة والمقارنات',
+    tashkeelPolicyAr: 'ضبط الإعراب والبنية الصرفية والشواهد الأدبية بدقة',
+    curriculumScopeAr: 'جميع الفروع متكاملة بما فيها البلاغة (المعاني والبيان والبديع) والنحو والصرف المتقدم',
+    weights: {
+      reading: 0.30,
+      vocabulary: 0.15,
+      structures: 0.35,
+      writing_comm: 0.20,
+    },
+  },
+};
+
+export function getMasarStageKey(gradeLevel: number): MasarStageKey {
+  const g = Math.max(1, Math.min(12, Math.round(gradeLevel || 4)));
+  if (g <= 3) return '1-3';
+  if (g <= 6) return '4-6';
+  if (g <= 9) return '7-9';
+  return '10-12';
+}
+
+export function getMasarStageBlueprint(gradeLevel: number): MasarStageBlueprint {
+  return MASAR_STAGE_BLUEPRINTS[getMasarStageKey(gradeLevel)];
+}
+
+/**
+ * Computes normalized domain weights for a given grade level and test mode.
+ * For specialized modes (reading / grammar_spelling), re-normalizes stage weights
+ * strictly over the active domains in that mode.
+ */
+export function getMasarEffectiveDomainWeights(
+  gradeLevel: number,
+  mode: MasarTestMode
+): Record<MasarDomainCode, number> {
+  const blueprint = getMasarStageBlueprint(gradeLevel);
+  const modeMeta = MASAR_TEST_MODE_META[mode] ?? MASAR_TEST_MODE_META.comprehensive;
+  const active = modeMeta.domains;
+
+  let weightSum = 0;
+  for (const dc of active) {
+    weightSum += blueprint.weights[dc] ?? 0;
+  }
+
+  const normalized: Record<MasarDomainCode, number> = {
+    reading: 0,
+    vocabulary: 0,
+    structures: 0,
+    writing_comm: 0,
+  };
+
+  for (const dc of active) {
+    normalized[dc] = weightSum > 0 ? (blueprint.weights[dc] ?? 0) / weightSum : 1 / active.length;
+  }
+
+  return normalized;
+}
+
+/**
+ * Selects active domains ordered by highest positive blueprint deficit so the CAT
+ * test achieves the exact stage-specific developmental proportions by completion.
+ */
+export function orderMasarDomainsByBlueprintDeficit(params: {
+  gradeLevel: number;
+  mode: MasarTestMode;
+  targetQuestionCount: number;
+  domainCounts: Partial<Record<MasarDomainCode, number>>;
+}): MasarDomainCode[] {
+  const modeMeta = MASAR_TEST_MODE_META[params.mode] ?? MASAR_TEST_MODE_META.comprehensive;
+  const weights = getMasarEffectiveDomainWeights(params.gradeLevel, params.mode);
+  const totalTarget = Math.max(1, params.targetQuestionCount);
+
+  return [...modeMeta.domains].sort((a, b) => {
+    const targetA = Math.max(1, weights[a] * totalTarget);
+    const targetB = Math.max(1, weights[b] * totalTarget);
+    const countA = params.domainCounts[a] ?? 0;
+    const countB = params.domainCounts[b] ?? 0;
+
+    // Relative remaining blueprint deficit (higher deficit goes first)
+    const deficitRatioA = (targetA - countA) / targetA;
+    const deficitRatioB = (targetB - countB) / targetB;
+    if (Math.abs(deficitRatioB - deficitRatioA) > 0.001) {
+      return deficitRatioB - deficitRatioA;
+    }
+    // Tie-break: higher priority stage weight first, then lower raw count
+    if (Math.abs(weights[b] - weights[a]) > 0.001) {
+      return weights[b] - weights[a];
+    }
+    return countA - countB;
+  });
+}
+
+export const MASAR_PSYCHOMETRIC_STANDARDS: Array<{
+  id: string;
+  standardAr: string;
+  internationalRef: string;
+  benchmarkAr: string;
+  pedagogicalMeaningAr: string;
+}> = [
+  {
+    id: 'vertical_scale',
+    standardAr: 'المقياس الرأسي المتساوي الفترات',
+    internationalRef: 'NWEA MAP / Rasch 1PL',
+    benchmarkAr: '140 – 260 نقطة متصلة (الصفوف 1–12)',
+    pedagogicalMeaningAr: 'زيادة 10 نقاط في الصف الرابع تكافئ قياسيًا زيادة 10 نقاط في الصف التاسع، مما يتيح تتبع النمو لسنوات.',
+  },
+  {
+    id: 'sem',
+    standardAr: 'خطأ القياس المعياري (SEM)',
+    internationalRef: 'AERA / APA / NCME',
+    benchmarkAr: '≤ 3.5 نقطة (المثالي ≤ 3.0)',
+    pedagogicalMeaningAr: 'يضمن دقة موقع الطالب الحقيقي على المقياس ويضبط هامش الثقة الإحصائي في الشهادة الرسمية.',
+  },
+  {
+    id: 'discrimination',
+    standardAr: 'معامل التمييز الإحصائي (Discrimination)',
+    internationalRef: 'IRT / CTT Standards',
+    benchmarkAr: '≥ +0.20 (تنبيه مراجعة تحت +0.15)',
+    pedagogicalMeaningAr: 'يثبت أن السؤال يميّز بدقة بين الطالب المتمكّن وغير المتمكّن ويستبعد تلقائيًا الأسئلة ضعيفة التمييز.',
+  },
+  {
+    id: 'item_drift',
+    standardAr: 'انحراف الصعوبة التجريبية (Item Drift)',
+    internationalRef: 'MAP-Rasch Calibration',
+    benchmarkAr: '≤ ±10 نقاط بين التقديري والتجريبي',
+    pedagogicalMeaningAr: 'يكشف تلقائيًا أي سؤال أظهر أداء الطلاب أنه أصعب أو أسهل من تصنيفه الأصلي ويعيد معايرته.',
+  },
+  {
+    id: 'rapid_guessing',
+    standardAr: 'معيار الجهد الجاد (Effort Monitoring)',
+    internationalRef: 'NWEA Rapid-Guessing',
+    benchmarkAr: 'تخمين سريع (< 3.8 ث) أقل من 15%',
+    pedagogicalMeaningAr: 'يمنع تشويه نتيجة الطالب أو متوسط الفصل بسبب النقر العشوائي ويستبعد التخمين من معايرة البنك.',
+  },
+];
+
+export const MASAR_QUINTILE_RUBRIC: Array<{
+  rank: number;
+  bandKey: string;
+  labelAr: string;
+  percentileRangeAr: string;
+  toneClass: string;
+  descriptorAr: string;
+  actionAr: string;
+}> = [
+  {
+    rank: 1,
+    bandKey: 'advanced',
+    labelAr: 'متفوّق / متقدّم جدًا',
+    percentileRangeAr: '81% – 99%',
+    toneClass: 'text-emerald-700',
+    descriptorAr: 'يتجاوز نواتج صفّه بكفاءة عالية، ويحلّل النصوص والأساليب اللغوية باستقلالية.',
+    actionAr: 'مسار إثرائي متقدم، ونصوص قرائية أعمق، وتحديات تفكير ناقد وإبداع لغوي.',
+  },
+  {
+    rank: 2,
+    bandKey: 'high_avg',
+    labelAr: 'فوق المتوسط (متمكّن)',
+    percentileRangeAr: '61% – 80%',
+    toneClass: 'text-[#0F5C5C]',
+    descriptorAr: 'يتقن مهارات صفّه بثبات ويبدأ استيعاب مهارات التوسّع نحو الصف التالي.',
+    actionAr: 'تعزيز المهارات العليا وتوسيع التحدي التكيفي التدريجي دون قفز مفاجئ.',
+  },
+  {
+    rank: 3,
+    bandKey: 'avg',
+    labelAr: 'ضمن المتوسط (مُحقِّق للمعيار)',
+    percentileRangeAr: '41% – 60%',
+    toneClass: 'text-sky-700',
+    descriptorAr: 'يحقّق توقعات صفّه الدراسي في معظم المجالات مع فرص تحسين محددة.',
+    actionAr: 'تدريب موجّه على «مهارات الاستعداد الآن» لرفع مستوى الإتقان والثقة.',
+  },
+  {
+    rank: 4,
+    bandKey: 'low_avg',
+    labelAr: 'دون المتوسط (يحتاج دعمًا)',
+    percentileRangeAr: '21% – 40%',
+    toneClass: 'text-amber-700',
+    descriptorAr: 'يواجه فجوات في مهارات سابقة تعوق استيعاب جزء من نواتج الصف الحالي.',
+    actionAr: 'خطة دعم مركّزة قصيرة المدى تستهدف 3–4 مهارات تأسيسية أسبوعيًا.',
+  },
+  {
+    rank: 5,
+    bandKey: 'foundational',
+    labelAr: 'دعم تأسيسي عاجل',
+    percentileRangeAr: '1% – 20%',
+    toneClass: 'text-red-700',
+    descriptorAr: 'فجوات جوهرية في التأسيس القرائي أو اللغوي تستدعي تدخلًا فرديًا مبكرًا.',
+    actionAr: 'خطة علاجية فردية + تواصل مباشر مع ولي الأمر + متابعة أسبوعية موثّقة.',
+  },
+];
+
+export const MASAR_QUADRANT_MATRIX: Array<{
+  key: 'high_ach_high_growth' | 'low_ach_high_growth' | 'high_ach_low_growth' | 'low_ach_low_growth';
+  titleAr: string;
+  subtitleAr: string;
+  interpretationAr: string;
+  schoolActionAr: string;
+}> = [
+  {
+    key: 'high_ach_high_growth',
+    titleAr: 'تحصيل مرتفع + نمو مرتفع',
+    subtitleAr: 'المربع الذهبي للتميز المستدام',
+    interpretationAr: 'الطالب متفوق مقارنةً بأقرانه ويحقق قفزات نمو متواصلة تفوق المتوقع.',
+    schoolActionAr: 'الاستمرار في التحدي الإثرائي والمشاريع القرائية والأدبية المتقدمة.',
+  },
+  {
+    key: 'low_ach_high_growth',
+    titleAr: 'تحصيل منخفض + نمو مرتفع',
+    subtitleAr: 'مؤشر إيجابي لردم الفجوة',
+    interpretationAr: 'الطالب ما زال دون متوسط صفّه لكنه ينمو بسرعة عالية؛ التدخل العلاجي ينجح فعليًا.',
+    schoolActionAr: 'تعزيز الخطة العلاجية الحالية وتكريم الطالب على تقدمه الواضح.',
+  },
+  {
+    key: 'high_ach_low_growth',
+    titleAr: 'تحصيل مرتفع + نمو منخفض',
+    subtitleAr: 'تنبيه تباطؤ للمتفوقين',
+    interpretationAr: 'الطالب متفوق أصلًا لكن نموه هذا الفصل أقل من المتوقع لغياب التحدي الكافي.',
+    schoolActionAr: 'توفير أنشطة إثرائية أعمق ومسارات تحدٍ متقدمة تمنع الملل الدراسي.',
+  },
+  {
+    key: 'low_ach_low_growth',
+    titleAr: 'تحصيل منخفض + نمو منخفض',
+    subtitleAr: 'أولوية التدخل الأكاديمي العاجل',
+    interpretationAr: 'يحتاج الطالب إلى مراجعة جذرية لخطة الدعم والتدخل التأسيسي المباشر.',
+    schoolActionAr: 'اجتماع المعلم والمشرف وولي الأمر لتفعيل خطة علاجية فردية مكثّفة.',
+  },
+];
+
+export const MASAR_ITEM_QUALITY_STANDARDS: Array<{
+  num: string;
+  titleAr: string;
+  detailAr: string;
+}> = [
+  {
+    num: '01',
+    titleAr: 'الملاءمة النمائية والعمرية (Readability & Age Envelope)',
+    detailAr: 'التزام صارم بسقف الصف الدراسي وطول النص وكثافة المفردات، مع منع تسلل مهارات المراحل الأعلى للصفوف الابتدائية.',
+  },
+  {
+    num: '02',
+    titleAr: 'السلامة اللغوية والضبط بالشكل',
+    detailAr: 'ضبط أواخر الكلمات والمواضع المؤثرة في المعنى والإعراب ضبطًا سليمًا، وخلوّ النص من الأخطاء الإملائية والركاكة.',
+  },
+  {
+    num: '03',
+    titleAr: 'الهدف القياسي الأحادي (Single-Target Validity)',
+    detailAr: 'كل سؤال يقيس مهارة واحدة محددة بوضوح، فلا يُخفِق طالب في سؤال فهم قرائي بسبب مصطلح نحوي لم يُقصد قياسه.',
+  },
+  {
+    num: '04',
+    titleAr: 'جودة المشتتات التشخيصية (Diagnostic Distractors)',
+    detailAr: 'خيارات خاطئة متكافئة الطول والبنية تعكس أخطاءً لغوية حقيقية شائعة لدى الطلاب دون خداع لفظي أو سذاجة.',
+  },
+  {
+    num: '05',
+    titleAr: 'الحياد الثقافي والإنصاف (Fairness)',
+    detailAr: 'سياقات عربية أصيلة وواضحة تخلو من التحيز الجغرافي أو الاجتماعي أو التخصصي غير المألوف للطلاب.',
+  },
+  {
+    num: '06',
+    titleAr: 'توازن المستويات المعرفية (Bloom / PIRLS / PISA)',
+    detailAr: 'توزيع متوازن عبر 30% تذكّر وفهم صريح، و45% تطبيق واستنتاج سياقي، و25% تحليل واكتشاف خطأ وتقويم.',
+  },
+];
+
+export const MASAR_COGNITIVE_BALANCE: Array<{
+  levelAr: string;
+  sharePct: number;
+  examplesAr: string;
+}> = [
+  {
+    levelAr: 'الفهم الصريح والتعرّف المباشر',
+    sharePct: 30,
+    examplesAr: 'استخراج معلومة واضحة، تمييز نوع الكلمة أو القاعدة الإملائية المباشرة.',
+  },
+  {
+    levelAr: 'التطبيق والاستنتاج السياقي',
+    sharePct: 45,
+    examplesAr: 'استنتاج المعنى الضمني، اختيار المرادف الأنسب للسياق، توظيف القاعدة النحوية.',
+  },
+  {
+    levelAr: 'التحليل والتقويم واكتشاف الخطأ',
+    sharePct: 25,
+    examplesAr: 'تصويب الأخطاء النحوية والإملائية، التمييز بين الحقيقة والرأي، تقويم الحجة والأسلوب.',
+  },
+];
+
+export const MASAR_PROCTORING_STANDARDS: Array<{
+  titleAr: string;
+  detailAr: string;
+}> = [
+  {
+    titleAr: 'التكافؤ والوقت غير الضاغط',
+    detailAr: 'دخول موحّد برمز الجلسة من المعلم ووقت مرن يقيس القدرة الحقيقية لا السرعة، مع رصد التخمين السريع فقط.',
+  },
+  {
+    titleAr: 'الإنذار المتدرّج والمراجعة البشرية',
+    detailAr: 'تنبيهات واضحة قبل التعليق التلقائي، وحق المعلم في التحقق وإعادة فتح الجلسة عند الأعذار التقنية.',
+  },
+  {
+    titleAr: 'حوكمة الكاميرا والخصوصية',
+    detailAr: 'تُحفظ لقطات التحقق الدورية بصلاحية مقصورة على معلم الفصل وإدارة المدرسة فقط ضمن عزل كامل لبيانات كل مؤسسة.',
+  },
+];
+
 

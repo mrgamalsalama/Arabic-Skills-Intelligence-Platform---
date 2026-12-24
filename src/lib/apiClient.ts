@@ -35,12 +35,14 @@ import type {
   MasarCrossSchoolBenchmarkDto,
   MasarDomainCode,
   MasarIntegrityEventType,
+  MasarInvalidationCategory,
   MasarLiveSessionDetailDto,
   MasarOrgConfigDto,
   MasarOrgPlatformComparisonDto,
   MasarParentChildReportDto,
   MasarPrintableStudentReportDto,
   MasarProctorSessionDto,
+  MasarRetestGovernanceOverviewDto,
   MasarServedQuestionDto,
   MasarSessionStatus,
   MasarSnapshotDto,
@@ -1912,6 +1914,41 @@ export const apiClient = {
     apiRequest<{ report: MasarPrintableStudentReportDto }>(
       `/api/organizations/${orgId}/masar/attempts/${attemptId}/printable-report`
     ),
+
+  // Stage A: Re-Test Governance & Soft Invalidation
+  getMasarRetestGovernance: (orgId: number) =>
+    apiRequest<{
+      overview: MasarRetestGovernanceOverviewDto;
+      canAuthorizeRetest: boolean;
+    }>(`/api/organizations/${orgId}/masar/retest-governance`),
+
+  requestMasarAttemptRetest: (orgId: number, attemptId: number, noteAr: string) =>
+    apiRequest<{ attemptId: number; retestRequestedAt: string }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/request-retest`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ noteAr }),
+      }
+    ),
+
+  invalidateMasarAttemptAndAuthorizeRetest: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      category: MasarInvalidationCategory;
+      reasonAr?: string;
+      reopenSessionIfClosed?: boolean;
+    }
+  ) =>
+    apiRequest<{
+      attemptId: number;
+      sessionId: number;
+      nextAttemptNumber: number;
+      sessionReopened: boolean;
+    }>(`/api/organizations/${orgId}/masar/attempts/${attemptId}/invalidate-retest`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 };
 
 export interface DiagnosticSkillResultClientDto {

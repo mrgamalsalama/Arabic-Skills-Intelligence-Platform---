@@ -19,6 +19,7 @@ import {
   skills,
   students,
   subjects,
+  teachers,
   users,
 } from '../db/schema.ts';
 import { evaluateStudentResponse } from '../shared/grading.ts';
@@ -26,6 +27,7 @@ import type { QuestionType } from '../shared/questions.ts';
 import {
   MASAR_DOMAIN_META,
   MASAR_INTEGRITY_EVENT_LABELS,
+  MASAR_INVALIDATION_CATEGORY_LABELS,
   MASAR_OBJECTIVE_TYPES,
   MASAR_RAPID_GUESS_THRESHOLD_MS,
   MASAR_TERM_LABELS,
@@ -36,6 +38,7 @@ import {
   getGradeNorm,
   getMasarGradeEnvelope,
   mapSubjectToMasarDomain,
+  orderMasarDomainsByBlueprintDeficit,
   scoreMasarCandidateFit,
   updateMasarAbilityEstimate,
   type MasarAnalyticsDto,
@@ -44,10 +47,13 @@ import {
   type MasarDomainCode,
   type MasarIntegrityEventDto,
   type MasarIntegrityEventType,
+  type MasarInvalidationCategory,
   type MasarLiveSessionDetailDto,
   type MasarLiveStudentRadarDto,
   type MasarOrgConfigDto,
   type MasarProctorSessionDto,
+  type MasarRetestGovernanceItemDto,
+  type MasarRetestGovernanceOverviewDto,
   type MasarServedQuestionDto,
   type MasarSessionStatus,
   type MasarSnapshotDto,
@@ -370,7 +376,13 @@ export async function listMasarWindows(organizationId: number): Promise<MasarWin
     db
       .select({ windowId: masarAttempts.windowId, cnt: sql<number>`count(*)::int` })
       .from(masarAttempts)
-      .where(and(inArray(masarAttempts.windowId, winIds), eq(masarAttempts.status, 'completed')))
+      .where(
+        and(
+          inArray(masarAttempts.windowId, winIds),
+          eq(masarAttempts.status, 'completed'),
+          eq(masarAttempts.isInvalidated, false)
+        )
+      )
       .groupBy(masarAttempts.windowId),
   ]);
 
@@ -501,7 +513,12 @@ async function hydrateSessions(
         status: masarAttempts.status,
       })
       .from(masarAttempts)
-      .where(inArray(masarAttempts.sessionId, sessionIds)),
+      .where(
+        and(
+          inArray(masarAttempts.sessionId, sessionIds),
+          eq(masarAttempts.isInvalidated, false)
+        )
+      ),
   ]);
 
   const winMap = new Map(winRows.map((w) => [w.id, w]));
@@ -743,14 +760,17 @@ export async function listOpenMasarSessionsForStudent(params: {
       sessionId: masarAttempts.sessionId,
       status: masarAttempts.status,
       finalScaleScore: masarAttempts.finalScaleScore,
+      attemptNumber: masarAttempts.attemptNumber,
     })
     .from(masarAttempts)
     .where(
       and(
         eq(masarAttempts.organizationId, params.organizationId),
-        eq(masarAttempts.studentUserId, params.studentUserId)
+        eq(masarAttempts.studentUserId, params.studentUserId),
+        eq(masarAttempts.isInvalidated, false)
       )
-    );
+    )
+    .orderBy(asc(masarAttempts.attemptNumber));
 
   const myAttemptsBySession: Record<
     number,
@@ -914,7 +934,8 @@ export async function getLiveMasarSessionRadar(params: {
       })
       .from(masarAttempts)
       .innerJoin(users, eq(users.id, masarAttempts.studentUserId))
-      .where(eq(masarAttempts.sessionId, sessionRow.id)),
+      .where(eq(masarAttempts.sessionId, sessionRow.id))
+      .orderBy(desc(masarAttempts.attemptNumber), desc(masarAttempts.id)),
     db
       .select({
         event: masarIntegrityEvents,
@@ -969,14 +990,21 @@ export async function getLiveMasarSessionRadar(params: {
     eventsByAttempt.set(ev.attemptId, arr);
   }
 
-  const attemptByUser = new Map(attemptRows.map((r) => [r.attempt.studentUserId, r]));
+  // Pick each student's latest NON-invalidated attempt first (fallback to latest invalidated if awaiting re-entry)
+  const attemptByUser = new Map<number, (typeof attemptRows)[number]>();
+  for (const r of attemptRows) {
+    const prev = attemptByUser.get(r.attempt.studentUserId);
+    if (!prev || (prev.attempt.isInvalidated && !r.attempt.isInvalidated)) {
+      attemptByUser.set(r.attempt.studentUserId, r);
+    }
+  }
   const radarStudents: MasarLiveStudentRadarDto[] = [];
   const seenUsers = new Set<number>();
 
   for (const en of enrolledRows) {
     seenUsers.add(en.studentUserId);
     const hit = attemptByUser.get(en.studentUserId);
-    if (hit) {
+    if (hit && !hit.attempt.isInvalidated) {
       const a = hit.attempt;
       radarStudents.push({
         attemptId: a.id,
@@ -997,6 +1025,10 @@ export async function getLiveMasarSessionRadar(params: {
         cameraActive: a.cameraActive,
         fullscreenActive: a.fullscreenActive,
         suspendedReasonAr: a.suspendedReasonAr,
+        attemptNumber: a.attemptNumber,
+        isInvalidated: a.isInvalidated,
+        retestRequested: Boolean(a.retestRequestedAt),
+        retestRequestNoteAr: a.retestRequestNoteAr,
         lastHeartbeatAt: a.lastHeartbeatAt ? a.lastHeartbeatAt.toISOString() : null,
         latestSnapshot: latestSnapByAttempt.get(a.id) ?? null,
         recentEvents: eventsByAttempt.get(a.id) ?? [],
@@ -1020,7 +1052,13 @@ export async function getLiveMasarSessionRadar(params: {
         cameraVerified: false,
         cameraActive: false,
         fullscreenActive: false,
-        suspendedReasonAr: null,
+        suspendedReasonAr: hit?.attempt.isInvalidated
+          ? 'تم إلغاء المحاولة السابقة — بانتظار دخول الطالب لإعادة الاختبار.'
+          : null,
+        attemptNumber: hit ? hit.attempt.attemptNumber + 1 : 1,
+        isInvalidated: false,
+        retestRequested: false,
+        retestRequestNoteAr: null,
         lastHeartbeatAt: null,
         latestSnapshot: null,
         recentEvents: [],
@@ -1029,8 +1067,8 @@ export async function getLiveMasarSessionRadar(params: {
   }
 
   // Include any preview/non-enrolled participant who joined via passcode
-  for (const { attempt: a, studentName, studentEmail } of attemptRows) {
-    if (seenUsers.has(a.studentUserId)) continue;
+  for (const [studentUserId, { attempt: a, studentName, studentEmail }] of attemptByUser.entries()) {
+    if (seenUsers.has(studentUserId) || a.isInvalidated) continue;
     radarStudents.push({
       attemptId: a.id,
       studentUserId: a.studentUserId,
@@ -1050,6 +1088,10 @@ export async function getLiveMasarSessionRadar(params: {
       cameraActive: a.cameraActive,
       fullscreenActive: a.fullscreenActive,
       suspendedReasonAr: a.suspendedReasonAr,
+      attemptNumber: a.attemptNumber,
+      isInvalidated: a.isInvalidated,
+      retestRequested: Boolean(a.retestRequestedAt),
+      retestRequestNoteAr: a.retestRequestNoteAr,
       lastHeartbeatAt: a.lastHeartbeatAt ? a.lastHeartbeatAt.toISOString() : null,
       latestSnapshot: latestSnapByAttempt.get(a.id) ?? null,
       recentEvents: eventsByAttempt.get(a.id) ?? [],
@@ -1197,6 +1239,7 @@ async function buildAttemptSummaryDto(
           eq(masarAttempts.studentUserId, attemptRow.studentUserId),
           eq(masarAttempts.organizationId, attemptRow.organizationId),
           eq(masarAttempts.status, 'completed'),
+          eq(masarAttempts.isInvalidated, false),
           ne(masarAttempts.id, attemptRow.id)
         )
       )
@@ -1262,6 +1305,12 @@ async function buildAttemptSummaryDto(
     snapshotIntervalSec: sessionRow?.snapshotIntervalSec ?? 45,
     domainScores,
     readySkills: attemptRow.readySkillsJson ?? [],
+    attemptNumber: attemptRow.attemptNumber,
+    isInvalidated: attemptRow.isInvalidated,
+    invalidationCategory: (attemptRow.invalidationCategory as MasarInvalidationCategory | null) ?? null,
+    invalidationReasonAr: attemptRow.invalidationReasonAr ?? null,
+    retestRequested: Boolean(attemptRow.retestRequestedAt),
+    retestRequestNoteAr: attemptRow.retestRequestNoteAr ?? null,
     startedAt: attemptRow.startedAt ? attemptRow.startedAt.toISOString() : null,
     completedAt: attemptRow.completedAt ? attemptRow.completedAt.toISOString() : null,
   };
@@ -1343,25 +1392,27 @@ async function selectOrGetCurrentMasarQuestion(
     return null;
   }
 
-  // Pick the least-represented domain in this test mode for balanced coverage
+  // Pick the domain with the highest remaining deficit under the stage-specific
+  // developmental blueprint (Grades 1-3, 4-6, 7-9, 10-12)
   const mode = (attemptRow.testMode as MasarTestMode) ?? 'comprehensive';
   const modeMeta = MASAR_TEST_MODE_META[mode] ?? MASAR_TEST_MODE_META.comprehensive;
-  const domainCounts = new Map<MasarDomainCode, number>();
-  for (const dc of modeMeta.domains) domainCounts.set(dc, 0);
+  const studentGrade = Math.max(1, Math.min(12, attemptRow.gradeLevel || 4));
+  const domainCounts: Partial<Record<MasarDomainCode, number>> = {};
+  for (const dc of modeMeta.domains) domainCounts[dc] = 0;
   for (const it of existingItems) {
     const dc = it.domainCode as MasarDomainCode;
-    if (domainCounts.has(dc)) {
-      domainCounts.set(dc, (domainCounts.get(dc) ?? 0) + 1);
+    if (dc in domainCounts) {
+      domainCounts[dc] = (domainCounts[dc] ?? 0) + 1;
     }
   }
-  const sortedDomains = [...modeMeta.domains].sort(
-    (a, b) => (domainCounts.get(a) ?? 0) - (domainCounts.get(b) ?? 0)
-  );
-  const targetDomain = sortedDomains[0];
-  const targetSubjects = MASAR_DOMAIN_META[targetDomain].subjectCodes;
+  const orderedDomains = orderMasarDomainsByBlueprintDeficit({
+    gradeLevel: studentGrade,
+    mode,
+    targetQuestionCount: attemptRow.targetQuestionCount,
+    domainCounts,
+  });
 
   // Developmental Age-Appropriateness Envelope (MAP-style Content Guardrail)
-  const studentGrade = Math.max(1, Math.min(12, attemptRow.gradeLevel || 4));
   const nextOrder = existingItems.length + 1;
   const envelope = getMasarGradeEnvelope(studentGrade, attemptRow.currentScaleScore);
   const excludedSubjects = new Set(envelope.excludedSubjectCodes);
@@ -1419,31 +1470,39 @@ async function selectOrGetCurrentMasarQuestion(
     return rows.filter((c) => !seenSet.has(c.id));
   };
 
-  const targetAllowedSubjects = filterAllowedSubjectCodes(targetSubjects);
   const allModeAllowedSubjects = filterAllowedSubjectCodes(
     modeMeta.domains.flatMap((d) => MASAR_DOMAIN_META[d].subjectCodes)
   );
 
-  // Tier 1: Strict age-appropriate band + target domain + exact skill grade fit
-  let unseen = await queryAgeFilteredPool({
-    subjectCodes: targetAllowedSubjects,
-    gradeBands: envelope.primaryGradeBands,
-    maxSkillMinGrade: envelope.strictMaxSkillMinGrade,
-    minSkillMaxGrade: envelope.minSkillMaxGrade,
-  });
+  // Tier 1 & Tier 2: Walk domains in stage-blueprint priority order to honor exact
+  // developmental weights without ever breaking the student's age-appropriate ceiling
+  let unseen: Awaited<ReturnType<typeof queryAgeFilteredPool>> = [];
+  for (const candidateDomain of orderedDomains) {
+    const allowedSubjects = filterAllowedSubjectCodes(
+      MASAR_DOMAIN_META[candidateDomain].subjectCodes
+    );
+    if (allowedSubjects.length === 0) continue;
 
-  // Tier 2: Hard-capped developmental envelope + target domain (still NEVER crosses age ceiling)
-  if (unseen.length === 0) {
+    // Tier 1: Strict primary developmental band + target domain
     unseen = await queryAgeFilteredPool({
-      subjectCodes: targetAllowedSubjects,
+      subjectCodes: allowedSubjects,
+      gradeBands: envelope.primaryGradeBands,
+      maxSkillMinGrade: envelope.strictMaxSkillMinGrade,
+      minSkillMaxGrade: envelope.minSkillMaxGrade,
+    });
+    if (unseen.length > 0) break;
+
+    // Tier 2: Hard-capped developmental envelope + target domain
+    unseen = await queryAgeFilteredPool({
+      subjectCodes: allowedSubjects,
       gradeBands: envelope.hardAllowedGradeBands,
       maxSkillMinGrade: envelope.hardMaxSkillMinGrade,
       minSkillMaxGrade: Math.max(1, envelope.minSkillMaxGrade - 1),
     });
+    if (unseen.length > 0) break;
   }
 
-  // Tier 3: Keep STRICT age envelope across other domains in the test mode
-  // (Crucial for Grades 1-2 where K-2 items focus on Reading & Writing/Spelling rather than Middle-School Grammar!)
+  // Tier 3: Keep STRICT age envelope across all allowed mode domains
   if (unseen.length === 0) {
     unseen = await queryAgeFilteredPool({
       subjectCodes: allModeAllowedSubjects,
@@ -1454,7 +1513,7 @@ async function selectOrGetCurrentMasarQuestion(
   }
 
   // Tier 4: Safety net only if student exhausted every unseen item in their age bands
-  // Still enforces hard skill.min_grade ceiling (studentGrade + 1) so younger kids never see older-stage topics
+  // Still enforces hard skill.min_grade ceiling (studentGrade + 1)
   if (unseen.length === 0) {
     unseen = await queryAgeFilteredPool({
       subjectCodes: allModeAllowedSubjects.length > 0 ? allModeAllowedSubjects : ['RD', 'WR', 'SP', 'GR'],
@@ -1608,8 +1667,8 @@ export async function joinMasarSessionWithPasscode(params: {
     }
   }
 
-  // Check existing attempt
-  const [existing] = await db
+  // Check existing attempts for this (session, student) ordered by latest attemptNumber
+  const priorSessionAttempts = await db
     .select()
     .from(masarAttempts)
     .where(
@@ -1618,9 +1677,16 @@ export async function joinMasarSessionWithPasscode(params: {
         eq(masarAttempts.studentUserId, params.studentUserId)
       )
     )
-    .limit(1);
+    .orderBy(desc(masarAttempts.attemptNumber));
 
-  let attemptRow = existing;
+  // Resume active/completed NON-invalidated attempt if present; otherwise open a fresh re-test attempt!
+  const activeValidAttempt = priorSessionAttempts.find((a) => !a.isInvalidated);
+  const maxAttemptNumber = priorSessionAttempts.reduce(
+    (max, a) => Math.max(max, a.attemptNumber),
+    0
+  );
+
+  let attemptRow = activeValidAttempt;
   if (!attemptRow) {
     const [[win], [cls]] = await Promise.all([
       db.select().from(masarWindows).where(eq(masarWindows.id, session.windowId)).limit(1),
@@ -1642,6 +1708,7 @@ export async function joinMasarSessionWithPasscode(params: {
         gradeLevel,
         testMode: session.testMode,
         status: 'preflight',
+        attemptNumber: maxAttemptNumber + 1,
         targetQuestionCount: session.targetQuestionCount,
         currentScaleScore: startNorm.termMean,
         semTenths: 140,
@@ -2252,7 +2319,8 @@ export async function getStudentMasarHistory(params: {
     .where(
       and(
         eq(masarAttempts.organizationId, params.organizationId),
-        eq(masarAttempts.studentUserId, params.studentUserId)
+        eq(masarAttempts.studentUserId, params.studentUserId),
+        eq(masarAttempts.isInvalidated, false)
       )
     )
     .orderBy(desc(masarAttempts.createdAt))
@@ -2273,6 +2341,7 @@ export async function getOrganizationMasarAnalytics(params: {
   const conditions = [
     eq(masarAttempts.organizationId, params.organizationId),
     eq(masarAttempts.status, 'completed'),
+    eq(masarAttempts.isInvalidated, false),
   ];
   if (params.windowId) conditions.push(eq(masarAttempts.windowId, params.windowId));
 
@@ -2445,5 +2514,414 @@ export async function getOrganizationMasarAnalytics(params: {
       }
     ),
     quadrantPoints,
+  };
+}
+
+// ============================================================================
+// Stage A: Re-Test Governance & Soft Invalidation (School Admin / Supervisor)
+// ============================================================================
+
+export async function requestMasarAttemptRetest(params: {
+  organizationId: number;
+  attemptId: number;
+  noteAr: string;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<{ attemptId: number; retestRequestedAt: string }> {
+  const [attempt] = await db
+    .select()
+    .from(masarAttempts)
+    .where(
+      and(
+        eq(masarAttempts.id, params.attemptId),
+        eq(masarAttempts.organizationId, params.organizationId)
+      )
+    )
+    .limit(1);
+
+  if (!attempt) {
+    throw new Error('NOT_FOUND:محاولة الطالب غير موجودة ضمن هذه المؤسسة.');
+  }
+  if (attempt.isInvalidated) {
+    throw new Error('ALREADY_INVALIDATED:تم إلغاء صلاحية هذه المحاولة بالفعل وإتاحة إعادة الاختبار.');
+  }
+
+  // If caller is a teacher, enforce ownership of the session or its classroom
+  if (params.actorRole === 'teacher') {
+    const [sessionRow] = await db
+      .select({
+        classroomId: masarProctorSessions.classroomId,
+        teacherUserId: masarProctorSessions.teacherUserId,
+      })
+      .from(masarProctorSessions)
+      .where(eq(masarProctorSessions.id, attempt.sessionId))
+      .limit(1);
+    if (!sessionRow) {
+      throw new Error('NOT_FOUND:الجلسة المرتبطة بالمحاولة غير موجودة.');
+    }
+
+    let owns = sessionRow.teacherUserId === params.actorUserId;
+    if (!owns) {
+      const [teacherRow] = await db
+        .select({ id: teachers.id })
+        .from(teachers)
+        .where(
+          and(
+            eq(teachers.organizationId, params.organizationId),
+            eq(teachers.userId, params.actorUserId)
+          )
+        )
+        .limit(1);
+      if (teacherRow) {
+        const [cls] = await db
+          .select({ teacherId: classrooms.teacherId })
+          .from(classrooms)
+          .where(
+            and(
+              eq(classrooms.id, sessionRow.classroomId),
+              eq(classrooms.organizationId, params.organizationId)
+            )
+          )
+          .limit(1);
+        if (cls && cls.teacherId === teacherRow.id) {
+          owns = true;
+        }
+      }
+    }
+
+    if (!owns) {
+      throw new Error('FORBIDDEN:يمكنك رفع طلبات إعادة الاختبار للفصول المسندة إليك فقط.');
+    }
+  }
+
+  const cleanNote = params.noteAr.trim();
+  const now = new Date();
+
+  await db
+    .update(masarAttempts)
+    .set({
+      retestRequestedByUserId: params.actorUserId,
+      retestRequestNoteAr: cleanNote,
+      retestRequestedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(masarAttempts.id, attempt.id));
+
+  await db.insert(masarIntegrityEvents).values({
+    organizationId: params.organizationId,
+    sessionId: attempt.sessionId,
+    attemptId: attempt.id,
+    studentUserId: attempt.studentUserId,
+    eventType: 'retest_requested',
+    severity: 'warning',
+    detailAr: `رفع طلب مراجعة لإعادة الاختبار إلى إدارة المدرسة: ${cleanNote}`,
+    actionTaken: 'logged',
+    actorUserId: params.actorUserId,
+  });
+
+  await db.insert(auditLogs).values({
+    organizationId: params.organizationId,
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    action: 'masar.retest_requested',
+    resourceType: 'masar_attempt',
+    resourceId: String(attempt.id),
+    metadataJson: {
+      studentUserId: attempt.studentUserId,
+      sessionId: attempt.sessionId,
+      noteAr: cleanNote,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return { attemptId: attempt.id, retestRequestedAt: now.toISOString() };
+}
+
+export async function invalidateMasarAttemptAndAuthorizeRetest(params: {
+  organizationId: number;
+  attemptId: number;
+  category: MasarInvalidationCategory;
+  reasonAr?: string;
+  reopenSessionIfClosed?: boolean;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+}): Promise<{
+  attemptId: number;
+  sessionId: number;
+  nextAttemptNumber: number;
+  sessionReopened: boolean;
+}> {
+  const [attempt] = await db
+    .select()
+    .from(masarAttempts)
+    .where(
+      and(
+        eq(masarAttempts.id, params.attemptId),
+        eq(masarAttempts.organizationId, params.organizationId)
+      )
+    )
+    .limit(1);
+
+  if (!attempt) {
+    throw new Error('NOT_FOUND:محاولة الطالب غير موجودة ضمن هذه المؤسسة.');
+  }
+  if (attempt.isInvalidated) {
+    throw new Error('ALREADY_INVALIDATED:هذه المحاولة ملغاة بالفعل وأُتيحت إعادة الاختبار للطالب.');
+  }
+
+  const categoryMeta =
+    MASAR_INVALIDATION_CATEGORY_LABELS[params.category] ??
+    MASAR_INVALIDATION_CATEGORY_LABELS.admin_override;
+  const resolvedReason = params.reasonAr?.trim() || categoryMeta.defaultReasonAr;
+  const now = new Date();
+
+  await db
+    .update(masarAttempts)
+    .set({
+      isInvalidated: true,
+      invalidationCategory: params.category,
+      invalidationReasonAr: resolvedReason,
+      invalidatedByUserId: params.actorUserId,
+      invalidatedAt: now,
+      status: attempt.status === 'completed' ? 'completed' : 'terminated',
+      updatedAt: now,
+    })
+    .where(eq(masarAttempts.id, attempt.id));
+
+  let sessionReopened = false;
+  if (params.reopenSessionIfClosed !== false) {
+    const [ses] = await db
+      .select({ id: masarProctorSessions.id, status: masarProctorSessions.status })
+      .from(masarProctorSessions)
+      .where(eq(masarProctorSessions.id, attempt.sessionId))
+      .limit(1);
+    if (ses && ses.status === 'closed') {
+      await db
+        .update(masarProctorSessions)
+        .set({ status: 'open', closedAt: null, updatedAt: now })
+        .where(eq(masarProctorSessions.id, ses.id));
+      sessionReopened = true;
+    }
+  }
+
+  await db.insert(masarIntegrityEvents).values({
+    organizationId: params.organizationId,
+    sessionId: attempt.sessionId,
+    attemptId: attempt.id,
+    studentUserId: attempt.studentUserId,
+    eventType: 'attempt_invalidated',
+    severity: 'critical',
+    detailAr: `إلغاء صلاحية المحاولة رقم (${attempt.attemptNumber}) وإتاحة إعادة الاختبار — السبب (${categoryMeta.labelAr}): ${resolvedReason}`,
+    actionTaken: 'terminated',
+    actorUserId: params.actorUserId,
+  });
+
+  await db.insert(auditLogs).values({
+    organizationId: params.organizationId,
+    actorUserId: params.actorUserId,
+    actorRole: params.actorRole,
+    action: 'masar.attempt_invalidated_retest_authorized',
+    resourceType: 'masar_attempt',
+    resourceId: String(attempt.id),
+    metadataJson: {
+      studentUserId: attempt.studentUserId,
+      sessionId: attempt.sessionId,
+      attemptNumber: attempt.attemptNumber,
+      category: params.category,
+      reasonAr: resolvedReason,
+      sessionReopened,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return {
+    attemptId: attempt.id,
+    sessionId: attempt.sessionId,
+    nextAttemptNumber: attempt.attemptNumber + 1,
+    sessionReopened,
+  };
+}
+
+export async function getMasarRetestGovernanceOverview(params: {
+  organizationId: number;
+  onlyTeacherUserId?: number;
+}): Promise<MasarRetestGovernanceOverviewDto> {
+  let allowedClassroomIds: number[] | null = null;
+  if (params.onlyTeacherUserId) {
+    const [teacherRow] = await db
+      .select({ id: teachers.id })
+      .from(teachers)
+      .where(
+        and(
+          eq(teachers.organizationId, params.organizationId),
+          eq(teachers.userId, params.onlyTeacherUserId)
+        )
+      )
+      .limit(1);
+    if (!teacherRow) {
+      return {
+        summary: {
+          pendingRequestsCount: 0,
+          flaggedCandidatesCount: 0,
+          invalidatedArchiveCount: 0,
+        },
+        pendingRequests: [],
+        flaggedCandidates: [],
+        invalidatedArchive: [],
+      };
+    }
+    const clsRows = await db
+      .select({ id: classrooms.id })
+      .from(classrooms)
+      .where(
+        and(
+          eq(classrooms.organizationId, params.organizationId),
+          eq(classrooms.teacherId, teacherRow.id)
+        )
+      );
+    allowedClassroomIds = clsRows.map((c) => c.id);
+    if (allowedClassroomIds.length === 0) {
+      return {
+        summary: {
+          pendingRequestsCount: 0,
+          flaggedCandidatesCount: 0,
+          invalidatedArchiveCount: 0,
+        },
+        pendingRequests: [],
+        flaggedCandidates: [],
+        invalidatedArchive: [],
+      };
+    }
+  }
+
+  const rows = await db
+    .select({
+      attempt: masarAttempts,
+      studentName: users.fullName,
+      studentEmail: users.email,
+      sessionTitleAr: masarProctorSessions.titleAr,
+      sessionStatus: masarProctorSessions.status,
+      classroomId: masarProctorSessions.classroomId,
+      classroomName: classrooms.name,
+      windowTitleAr: masarWindows.titleAr,
+    })
+    .from(masarAttempts)
+    .innerJoin(users, eq(users.id, masarAttempts.studentUserId))
+    .innerJoin(masarProctorSessions, eq(masarProctorSessions.id, masarAttempts.sessionId))
+    .innerJoin(classrooms, eq(classrooms.id, masarProctorSessions.classroomId))
+    .innerJoin(masarWindows, eq(masarWindows.id, masarAttempts.windowId))
+    .where(eq(masarAttempts.organizationId, params.organizationId))
+    .orderBy(desc(masarAttempts.updatedAt))
+    .limit(200);
+
+  const scopedRows = allowedClassroomIds
+    ? rows.filter((r) => allowedClassroomIds!.includes(r.classroomId))
+    : rows;
+
+  const actorIds = new Set<number>();
+  for (const r of scopedRows) {
+    if (r.attempt.invalidatedByUserId) actorIds.add(r.attempt.invalidatedByUserId);
+    if (r.attempt.retestRequestedByUserId) actorIds.add(r.attempt.retestRequestedByUserId);
+  }
+  const actorRows =
+    actorIds.size > 0
+      ? await db
+          .select({ id: users.id, fullName: users.fullName })
+          .from(users)
+          .where(inArray(users.id, Array.from(actorIds)))
+      : [];
+  const actorNameMap = new Map(actorRows.map((u) => [u.id, u.fullName]));
+
+  const mapItem = (r: (typeof scopedRows)[number]): MasarRetestGovernanceItemDto => {
+    const a = r.attempt;
+    const cat = (a.invalidationCategory as MasarInvalidationCategory | null) ?? null;
+    return {
+      attemptId: a.id,
+      attemptNumber: a.attemptNumber,
+      sessionId: a.sessionId,
+      sessionTitleAr: r.sessionTitleAr,
+      sessionStatus: r.sessionStatus as MasarSessionStatus,
+      windowTitleAr: r.windowTitleAr,
+      classroomId: r.classroomId,
+      classroomName: r.classroomName,
+      studentUserId: a.studentUserId,
+      studentName: r.studentName,
+      studentEmail: r.studentEmail,
+      gradeLevel: a.gradeLevel,
+      status: a.status as MasarAttemptStatus,
+      answeredCount: a.answeredCount,
+      targetQuestionCount: a.targetQuestionCount,
+      finalScaleScore: a.finalScaleScore,
+      currentScaleScore: a.currentScaleScore,
+      rapidGuessCount: a.rapidGuessCount,
+      rapidGuessFlag: a.rapidGuessFlag,
+      violationCount: a.violationCount,
+      suspendCount: a.suspendCount,
+      isInvalidated: a.isInvalidated,
+      invalidationCategory: cat,
+      invalidationCategoryLabelAr: cat ? MASAR_INVALIDATION_CATEGORY_LABELS[cat]?.labelAr ?? cat : null,
+      invalidationReasonAr: a.invalidationReasonAr ?? null,
+      invalidatedByName: a.invalidatedByUserId
+        ? actorNameMap.get(a.invalidatedByUserId) ?? null
+        : null,
+      invalidatedAt: a.invalidatedAt ? a.invalidatedAt.toISOString() : null,
+      retestRequested: Boolean(a.retestRequestedAt),
+      retestRequestedByName: a.retestRequestedByUserId
+        ? actorNameMap.get(a.retestRequestedByUserId) ?? null
+        : null,
+      retestRequestNoteAr: a.retestRequestNoteAr ?? null,
+      retestRequestedAt: a.retestRequestedAt ? a.retestRequestedAt.toISOString() : null,
+      completedAt: a.completedAt ? a.completedAt.toISOString() : null,
+      createdAt: a.createdAt.toISOString(),
+    };
+  };
+
+  const pendingRequests: MasarRetestGovernanceItemDto[] = [];
+  const flaggedCandidates: MasarRetestGovernanceItemDto[] = [];
+  const invalidatedArchive: MasarRetestGovernanceItemDto[] = [];
+
+  for (const r of scopedRows) {
+    const dto = mapItem(r);
+    if (dto.isInvalidated) {
+      invalidatedArchive.push(dto);
+    } else if (dto.retestRequested) {
+      pendingRequests.push(dto);
+    } else if (
+      dto.rapidGuessFlag ||
+      dto.status === 'terminated' ||
+      dto.status === 'suspended' ||
+      dto.violationCount >= 2 ||
+      dto.status === 'completed'
+    ) {
+      // Prioritize flagged/anomalous attempts first; still include recent valid attempts so Admin can override if needed
+      flaggedCandidates.push(dto);
+    }
+  }
+
+  flaggedCandidates.sort((a, b) => {
+    const scoreA =
+      (a.rapidGuessFlag ? 10 : 0) +
+      (a.status === 'terminated' || a.status === 'suspended' ? 8 : 0) +
+      a.violationCount * 2;
+    const scoreB =
+      (b.rapidGuessFlag ? 10 : 0) +
+      (b.status === 'terminated' || b.status === 'suspended' ? 8 : 0) +
+      b.violationCount * 2;
+    return scoreB - scoreA;
+  });
+
+  return {
+    summary: {
+      pendingRequestsCount: pendingRequests.length,
+      flaggedCandidatesCount: flaggedCandidates.filter(
+        (c) => c.rapidGuessFlag || c.status === 'terminated' || c.status === 'suspended' || c.violationCount >= 2
+      ).length,
+      invalidatedArchiveCount: invalidatedArchive.length,
+    },
+    pendingRequests,
+    flaggedCandidates: flaggedCandidates.slice(0, 60),
+    invalidatedArchive: invalidatedArchive.slice(0, 60),
   };
 }

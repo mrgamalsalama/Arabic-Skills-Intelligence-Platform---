@@ -70,10 +70,12 @@ export async function recalibrateMasarItemBank(params: {
       skillMaxGrade: skills.maxGrade,
     })
     .from(masarAttemptItems)
+    .innerJoin(masarAttempts, eq(masarAttempts.id, masarAttemptItems.attemptId))
     .innerJoin(questions, eq(questions.id, masarAttemptItems.questionId))
     .innerJoin(skills, eq(skills.id, questions.skillId))
     .where(
       and(
+        eq(masarAttempts.isInvalidated, false),
         isNotNull(masarAttemptItems.answeredAt),
         isNotNull(masarAttemptItems.isCorrect),
         eq(masarAttemptItems.isRapidGuess, false)
@@ -334,7 +336,12 @@ async function computeAllSchoolsMasarAggregates(termFilter: MasarTerm | 'all') {
       })
       .from(masarAttempts)
       .innerJoin(masarWindows, eq(masarWindows.id, masarAttempts.windowId))
-      .where(eq(masarAttempts.status, 'completed'))
+      .where(
+        and(
+          eq(masarAttempts.status, 'completed'),
+          eq(masarAttempts.isInvalidated, false)
+        )
+      )
       .orderBy(asc(masarAttempts.completedAt)),
   ]);
 
@@ -683,6 +690,11 @@ export async function getStudentPrintableMasarReport(params: {
 
   if (!row) {
     throw new Error('تقرير الاختبار المطلوب غير موجود ضمن هذه المؤسسة.');
+  }
+  if (row.attempt.isInvalidated) {
+    throw new Error(
+      'ATTEMPT_INVALIDATED:تم إلغاء صلاحية هذه المحاولة لإعادة الاختبار ولا يُصدر لها تقرير رسمي.'
+    );
   }
 
   // Strict authorization invariant
