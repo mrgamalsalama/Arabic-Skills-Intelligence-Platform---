@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -13,6 +13,7 @@ import {
   Lock,
   PauseCircle,
   PlayCircle,
+  Radio,
   RefreshCw,
   RotateCcw,
   Send,
@@ -99,6 +100,10 @@ export const MasarLiveRadarPanel: React.FC<MasarLiveRadarPanelProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [streamStatus, setStreamStatus] = useState<'connecting' | 'connected' | 'reconnecting'>(
+    'connecting'
+  );
+  const debounceRefreshRef = useRef<number | null>(null);
 
   // Passcode management state
   const [copiedCode, setCopiedCode] = useState(false);
@@ -145,14 +150,39 @@ export const MasarLiveRadarPanel: React.FC<MasarLiveRadarPanelProps> = ({
     void loadLiveDetail(false);
   }, [loadLiveDetail]);
 
-  // Auto-poll live proctoring radar every 5 seconds while session is open or paused
+  // Real-time SSE push stream + relaxed 30s safety sync while session is active
   useEffect(() => {
     if (!detail || detail.session.status === 'closed') return;
-    const timer = window.setInterval(() => {
-      void loadLiveDetail(true);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [detail?.session.status, loadLiveDetail]);
+
+    const unsubscribe = apiClient.subscribeMasarLiveRadarStream(organizationId, sessionId, {
+      onStatusChange: (status) => setStreamStatus(status),
+      onEvent: (ev) => {
+        if (ev.type === 'connected') return;
+        if (debounceRefreshRef.current) {
+          window.clearTimeout(debounceRefreshRef.current);
+        }
+        debounceRefreshRef.current = window.setTimeout(() => {
+          debounceRefreshRef.current = null;
+          void loadLiveDetail(true);
+        }, 350);
+      },
+    });
+
+    const safetyTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadLiveDetail(true);
+      }
+    }, 30_000);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(safetyTimer);
+      if (debounceRefreshRef.current) {
+        window.clearTimeout(debounceRefreshRef.current);
+        debounceRefreshRef.current = null;
+      }
+    };
+  }, [detail?.session.status, organizationId, sessionId, loadLiveDetail]);
 
   const handleCopyPasscode = async () => {
     const code = detail?.session.passcodeDisplay;
@@ -627,11 +657,29 @@ export const MasarLiveRadarPanel: React.FC<MasarLiveRadarPanelProps> = ({
       {/* Main Proctoring Grid: Students Table (2/3) + Live Integrity Feed (1/3) */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         <div className="xl:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="font-bold text-slate-900 text-sm">رادار مراقبة الطلاب المباشر</h4>
+              <div className="flex items-center gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">رادار مراقبة الطلاب المباشر</h4>
+                {session.status !== 'closed' && (
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold ${
+                      streamStatus === 'connected' ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3" />
+                    <span>
+                      {streamStatus === 'connected'
+                        ? 'بث لحظي متصل'
+                        : streamStatus === 'connecting'
+                          ? 'جاري ربط البث...'
+                          : 'إعادة ربط البث...'}
+                    </span>
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                يتحدث تلقائيًا كل 5 ثوانٍ مع ترتيب الحالات المعلّقة في المقدمة للمعالجة الفورية.
+                وصول فوري للتنبيهات وإجابات الطلاب لحظة بلحظة مع ترتيب الحالات المعلّقة في المقدمة.
               </p>
             </div>
             <span className="text-xs text-slate-500 tabular-nums">

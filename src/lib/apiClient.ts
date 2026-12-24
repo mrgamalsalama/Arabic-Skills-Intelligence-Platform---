@@ -26,6 +26,18 @@ import type {
   WeeklyChallengeResult,
 } from '../shared/growthAndExams.ts';
 import type { RawSkillImportRow } from '../shared/skillsGraph.ts';
+import type { NotificationsFeedDto } from '../shared/notifications.ts';
+import type {
+  OralFluencyAttemptDto,
+  OralFluencyGradeBand,
+  OralFluencyPassageDef,
+  OralFluencyStudentOverviewRowDto,
+} from '../shared/oralFluency.ts';
+import type { LongitudinalWritingPortfolioDto } from '../shared/writingPortfolio.ts';
+import type {
+  ParentActivityEngagementRating,
+  ParentHomeActivitiesWorkspaceDto,
+} from '../shared/parentHomeActivities.ts';
 import type {
   MasarAnalyticsDto,
   MasarAttemptStatus,
@@ -37,17 +49,24 @@ import type {
   MasarDomainCode,
   MasarIntegrityEventType,
   MasarInvalidationCategory,
+  MasarLiveRadarEventDto,
   MasarLiveSessionDetailDto,
   MasarOrgConfigDto,
   MasarOrgPlatformComparisonDto,
   MasarParentChildReportDto,
+  MasarPassageCognitiveLevel,
+  MasarPassageFrameworkTag,
   MasarPrescriptionTier,
   MasarPrintableStudentReportDto,
   MasarProctorSessionDto,
+  MasarQuestionAudioMetaDto,
+  MasarReadingPassageAdminDto,
   MasarRetestGovernanceOverviewDto,
   MasarServedQuestionDto,
   MasarSessionStatus,
   MasarSnapshotDto,
+  MasarSnapshotRetentionSummaryDto,
+  MasarStageKey,
   MasarStudentGoalDto,
   MasarStudentJoinResponseDto,
   MasarSuperAdminOrgRowDto,
@@ -178,6 +197,23 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const apiClient = {
   getMe: () => apiRequest<MeResponseDto>('/api/me'),
+
+  getNotifications: (organizationId: number | null, activeRole?: UserRole) => {
+    const qs = new URLSearchParams();
+    if (organizationId) qs.set('organizationId', String(organizationId));
+    if (activeRole) qs.set('role', activeRole);
+    const q = qs.toString();
+    return apiRequest<NotificationsFeedDto>(`/api/notifications${q ? `?${q}` : ''}`);
+  },
+
+  markNotificationsRead: (input: {
+    organizationId: number | null;
+    notificationKeys: string[];
+  }) =>
+    apiRequest<{ markedCount: number }>('/api/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   getSubjects: () => apiRequest<{ subjects: SubjectDto[] }>('/api/subjects'),
 
@@ -1214,6 +1250,7 @@ export const apiClient = {
     const qs = classroomId ? `?classroomId=${classroomId}` : '';
     return apiRequest<{
       units: ExamCatalogUnitOptionClientDto[];
+      passages: ExamCatalogPassageOptionClientDto[];
       blueprints: ExamBlueprintSummaryClientDto[];
     }>(`/api/organizations/${orgId}/exams/blueprints${qs}`);
   },
@@ -1230,6 +1267,7 @@ export const apiClient = {
       gradeLabel: string;
       classroomId?: number | null;
       unitCodes: string[];
+      passageIds?: number[];
       totalQuestions: number;
       marksPerQuestion: number;
       cognitiveDistribution: CognitiveDistributionInput;
@@ -1646,11 +1684,27 @@ export const apiClient = {
       requireCamera?: boolean;
       snapshotIntervalSec?: number;
       requireFullscreen?: boolean;
+      snapshotRetentionDays?: number;
     }
   ) =>
     apiRequest<{ config: MasarOrgConfigDto }>(`/api/organizations/${orgId}/masar/config`, {
       method: 'PATCH',
       body: JSON.stringify(input),
+    }),
+
+  getMasarSnapshotRetention: (orgId: number) =>
+    apiRequest<{ summary: MasarSnapshotRetentionSummaryDto }>(
+      `/api/organizations/${orgId}/masar/snapshots/retention`
+    ),
+
+  purgeExpiredMasarSnapshots: (orgId: number) =>
+    apiRequest<{
+      deletedCount: number;
+      retentionDays: number;
+      summary: MasarSnapshotRetentionSummaryDto;
+    }>(`/api/organizations/${orgId}/masar/snapshots/purge-expired`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   listMasarWindows: (orgId: number) =>
@@ -1724,6 +1778,103 @@ export const apiClient = {
     apiRequest<MasarLiveSessionDetailDto>(
       `/api/organizations/${orgId}/masar/sessions/${sessionId}/live`
     ),
+
+  /**
+   * Opens an authenticated Server-Sent Events (SSE) stream using Authorization: Bearer
+   * headers (never exposing tokens in URL query strings). Automatically reconnects with backoff.
+   */
+  subscribeMasarLiveRadarStream: (
+    orgId: number,
+    sessionId: number,
+    callbacks: {
+      onEvent: (event: MasarLiveRadarEventDto) => void;
+      onStatusChange?: (status: 'connecting' | 'connected' | 'reconnecting') => void;
+    }
+  ): (() => void) => {
+    let closed = false;
+    let activeController: AbortController | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const connect = async () => {
+      if (closed) return;
+      callbacks.onStatusChange?.(retryAttempt === 0 ? 'connecting' : 'reconnecting');
+
+      try {
+        const headers = await getAuthHeaders();
+        if (closed) return;
+
+        activeController = new AbortController();
+        const response = await fetch(
+          `/api/organizations/${orgId}/masar/sessions/${sessionId}/stream`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: headers.Authorization,
+              Accept: 'text/event-stream',
+            },
+            signal: activeController.signal,
+          }
+        );
+
+        if (!response.ok || !response.body) {
+          throw new Error(`SSE HTTP ${response.status}`);
+        }
+
+        retryAttempt = 0;
+        callbacks.onStatusChange?.('connected');
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (!closed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let sepIdx = buffer.indexOf('\n\n');
+          while (sepIdx !== -1) {
+            const rawChunk = buffer.slice(0, sepIdx);
+            buffer = buffer.slice(sepIdx + 2);
+            sepIdx = buffer.indexOf('\n\n');
+
+            const dataLines = rawChunk
+              .split('\n')
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trim());
+            if (dataLines.length > 0) {
+              try {
+                const parsed = JSON.parse(dataLines.join('\n')) as MasarLiveRadarEventDto;
+                callbacks.onEvent(parsed);
+              } catch {
+                // Ignore malformed keep-alive fragments
+              }
+            }
+          }
+        }
+      } catch {
+        // Disconnect or abort triggers clean backoff reconnect unless closed
+      }
+
+      if (!closed) {
+        callbacks.onStatusChange?.('reconnecting');
+        const delayMs = Math.min(15_000, 1500 * Math.pow(1.6, retryAttempt));
+        retryAttempt += 1;
+        retryTimer = setTimeout(() => {
+          void connect();
+        }, delayMs);
+      }
+    };
+
+    void connect();
+
+    return () => {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (activeController) activeController.abort();
+    };
+  },
 
   listMasarAttemptSnapshots: (orgId: number, attemptId: number) =>
     apiRequest<{ snapshots: MasarSnapshotDto[] }>(
@@ -1802,6 +1953,14 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+
+  consumeMasarItemAudioPlay: (orgId: number, attemptId: number, attemptItemId: number) =>
+    apiRequest<{ audio: MasarQuestionAudioMetaDto }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/items/${attemptItemId}/audio-play`,
+      {
+        method: 'POST',
+      }
+    ),
 
   reportMasarIntegrityEvent: (
     orgId: number,
@@ -2022,6 +2181,182 @@ export const apiClient = {
       `/api/organizations/${orgId}/masar/attempts/${attemptId}/goal`,
       {
         method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  // Stage D: Extended Reading Passages Library & Admin Editor (PIRLS / PISA)
+  listMasarReadingPassages: (
+    orgId: number,
+    params?: {
+      gradeBand?: MasarStageKey | 'all';
+      frameworkTag?: MasarPassageFrameworkTag | 'all';
+    }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.gradeBand && params.gradeBand !== 'all') qs.set('gradeBand', params.gradeBand);
+    if (params?.frameworkTag && params.frameworkTag !== 'all') {
+      qs.set('frameworkTag', params.frameworkTag);
+    }
+    const q = qs.toString();
+    return apiRequest<{
+      passages: MasarReadingPassageAdminDto[];
+      canCreateGlobal: boolean;
+    }>(`/api/organizations/${orgId}/masar/passages${q ? `?${q}` : ''}`);
+  },
+
+  createMasarReadingPassage: (
+    orgId: number,
+    input: {
+      titleAr: string;
+      gradeBand: MasarStageKey;
+      frameworkTag: MasarPassageFrameworkTag;
+      genreAr: string;
+      passageTextAr: string;
+      calibratedScale: number;
+      isPublished: boolean;
+      isGlobalLibrary?: boolean;
+      questions: Array<{
+        cognitiveLevel: MasarPassageCognitiveLevel;
+        calibratedScale: number;
+        questionText: string;
+        options: Array<{ optionKey: string; optionText: string }>;
+        correctOptionKey: string;
+        explanationAr?: string;
+      }>;
+    }
+  ) =>
+    apiRequest<{ passage: MasarReadingPassageAdminDto }>(
+      `/api/organizations/${orgId}/masar/passages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  updateMasarReadingPassage: (
+    orgId: number,
+    passageId: number,
+    input: {
+      titleAr: string;
+      gradeBand: MasarStageKey;
+      frameworkTag: MasarPassageFrameworkTag;
+      genreAr: string;
+      passageTextAr: string;
+      calibratedScale: number;
+      isPublished: boolean;
+      questions: Array<{
+        questionId?: number;
+        cognitiveLevel: MasarPassageCognitiveLevel;
+        calibratedScale: number;
+        questionText: string;
+        options: Array<{ optionKey: string; optionText: string }>;
+        correctOptionKey: string;
+        explanationAr?: string;
+      }>;
+    }
+  ) =>
+    apiRequest<{ passage: MasarReadingPassageAdminDto }>(
+      `/api/organizations/${orgId}/masar/passages/${passageId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  cloneMasarReadingPassage: (orgId: number, passageId: number) =>
+    apiRequest<{ passage: MasarReadingPassageAdminDto }>(
+      `/api/organizations/${orgId}/masar/passages/${passageId}/clone`,
+      {
+        method: 'POST',
+      }
+    ),
+
+  deleteMasarReadingPassage: (orgId: number, passageId: number) =>
+    apiRequest<{ mode: 'deleted' | 'archived'; messageAr: string }>(
+      `/api/organizations/${orgId}/masar/passages/${passageId}`,
+      {
+        method: 'DELETE',
+      }
+    ),
+
+  // ============================================================
+  // Bundle 3: Oral Reading Fluency (ORF / WCPM), Writing Portfolio,
+  //           and Actionable 10-Min Home Micro-Activities for Parents
+  // ============================================================
+  getOralFluencyCatalog: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{
+      passages: OralFluencyPassageDef[];
+      attempts: OralFluencyAttemptDto[];
+      bestWcpm: number | null;
+      latestWcpm: number | null;
+      wcpmGrowthDelta: number | null;
+      recommendedGradeBand: OralFluencyGradeBand;
+    }>(`/api/bundle3/oral-fluency/catalog${qs}`);
+  },
+
+  submitOralFluencyAttempt: (input: {
+    organizationId?: number | null;
+    passageCode: string;
+    durationSeconds: number;
+    audioBase64: string;
+    audioMimeType: string;
+  }) =>
+    apiRequest<{ attempt: OralFluencyAttemptDto }>('/api/bundle3/oral-fluency/submit', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId: input.organizationId ?? null,
+        passageCode: input.passageCode,
+        durationSeconds: input.durationSeconds,
+        audioBase64: input.audioBase64,
+        audioMimeType: input.audioMimeType,
+      }),
+    }),
+
+  getOralFluencyOrgOverview: (organizationId: number) =>
+    apiRequest<{
+      overview: {
+        totalAttempts: number;
+        averageWcpm: number;
+        averageAccuracyPct: number;
+        onOrAboveBenchmarkPct: number;
+        recentAttempts: OralFluencyStudentOverviewRowDto[];
+      };
+    }>(`/api/bundle3/oral-fluency/org-overview?organizationId=${organizationId}`),
+
+  getWritingPortfolio: (params?: {
+    organizationId?: number | null;
+    studentUserId?: number | null;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.organizationId) qs.set('organizationId', String(params.organizationId));
+    if (params?.studentUserId) qs.set('studentUserId', String(params.studentUserId));
+    const q = qs.toString();
+    return apiRequest<{ portfolio: LongitudinalWritingPortfolioDto }>(
+      `/api/bundle3/writing-portfolio${q ? `?${q}` : ''}`
+    );
+  },
+
+  getParentHomeActivities: (organizationId: number, studentId: number) =>
+    apiRequest<{ workspace: ParentHomeActivitiesWorkspaceDto }>(
+      `/api/bundle3/parent/home-activities?organizationId=${organizationId}&studentId=${studentId}`
+    ),
+
+  checkinParentHomeActivity: (input: {
+    organizationId: number;
+    studentId: number;
+    activityKey: string;
+    activityTitleAr: string;
+    targetSkillTitleAr: string;
+    completed: boolean;
+    engagementRating?: ParentActivityEngagementRating | null;
+    parentNoteAr?: string | null;
+  }) =>
+    apiRequest<{ workspace: ParentHomeActivitiesWorkspaceDto }>(
+      '/api/bundle3/parent/home-activities/checkin',
+      {
+        method: 'POST',
         body: JSON.stringify(input),
       }
     ),
@@ -2306,6 +2641,27 @@ export interface ExamBlueprintQuestionClientDto {
   marks: number;
 }
 
+export interface ExamCatalogPassageOptionClientDto {
+  id: number;
+  titleAr: string;
+  stageKey: string;
+  frameworkTag: string;
+  genreAr: string;
+  wordCount: number;
+  questionsCount: number;
+}
+
+export interface ExamBlueprintPassageClientDto {
+  id: number;
+  titleAr: string;
+  stageKey: string;
+  frameworkTag: string;
+  genreAr: string;
+  passageTextAr: string;
+  wordCount: number;
+  questionIds: number[];
+}
+
 export interface ExamBlueprintSummaryClientDto {
   id: number;
   title: string;
@@ -2314,6 +2670,7 @@ export interface ExamBlueprintSummaryClientDto {
   totalQuestions: number;
   totalMarks: number;
   unitCodes: string[];
+  passageIds?: number[];
   cognitiveDistribution: CognitiveDistributionInput;
   assignedAssignmentId: number | null;
   createdAt: string;
@@ -2322,6 +2679,7 @@ export interface ExamBlueprintSummaryClientDto {
 export interface ExamBlueprintDetailClientDto extends ExamBlueprintSummaryClientDto {
   organizationName: string;
   blueprintRows: BlueprintUnitRow[];
+  passages?: ExamBlueprintPassageClientDto[];
   questions: ExamBlueprintQuestionClientDto[];
 }
 

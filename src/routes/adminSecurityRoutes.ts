@@ -27,7 +27,11 @@ import { recordAuditLog } from '../repositories/auditRepository.ts';
 const adminSecurityRouter = Router();
 
 // Strict rate limit for PIN verification/setup/change to deter brute-force attempts
-const pinAttemptLimiter = createRateLimiter({ windowMs: 15 * 60_000, maxRequests: 15 });
+const pinAttemptLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  maxRequests: 15,
+  scope: 'ip_strict',
+});
 
 const pinSchema = z.object({
   pin: z

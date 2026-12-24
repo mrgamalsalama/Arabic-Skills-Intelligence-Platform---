@@ -10,6 +10,7 @@ import {
   requireTenantAccess,
   type AuthRequest,
 } from '../middleware/auth.ts';
+import { pool } from '../db/index.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
 import { listAuditLogsForOrg, recordAuditLog } from '../repositories/auditRepository.ts';
 import {
@@ -53,6 +54,8 @@ import { stage1Router } from './stage1Routes.ts';
 import { stage2Router } from './stage2Routes.ts';
 import { stage3Router } from './stage3Routes.ts';
 import { masarOrgRouter, masarSuperAdminRouter } from './masarRoutes.ts';
+import { notificationsRouter } from './notificationsRoutes.ts';
+import { bundle3Router } from './bundle3Routes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
@@ -63,8 +66,16 @@ import {
 
 const apiRouter = Router();
 
-const generalLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 150 });
-const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+const generalLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 180,
+  maxRequestsPerIp: 4_500,
+});
+const mutationLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 50,
+  maxRequestsPerIp: 1_500,
+});
 
 apiRouter.use(generalLimiter);
 apiRouter.use('/skills', skillsRouter);
@@ -82,10 +93,30 @@ apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
 apiRouter.use('/organizations/:orgId', growthAndExamsRouter);
 apiRouter.use('/organizations/:orgId/masar', masarOrgRouter);
+apiRouter.use('/notifications', notificationsRouter);
+apiRouter.use('/bundle3', bundle3Router);
 apiRouter.use(phase8Router);
 
-apiRouter.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'arabic-skills-intelligence-platform' });
+apiRouter.get('/health', async (_req, res) => {
+  const startedAt = Date.now();
+  try {
+    await pool.query('SELECT 1');
+    const latencyMs = Date.now() - startedAt;
+    return res.status(200).json({
+      status: 'ok',
+      service: 'arabic-skills-intelligence-platform',
+      database: 'connected',
+      latencyMs,
+      timestamp: new Date().toISOString(),
+    });
+  } catch {
+    return res.status(503).json({
+      status: 'degraded',
+      service: 'arabic-skills-intelligence-platform',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 // Validation schemas

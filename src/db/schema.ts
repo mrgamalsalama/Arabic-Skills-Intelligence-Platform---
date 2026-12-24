@@ -820,6 +820,7 @@ export const examBlueprints = pgTable(
       .notNull()
       .default([]),
     questionIdsJson: jsonb('question_ids_json').$type<number[]>().notNull().default([]),
+    passageIdsJson: jsonb('passage_ids_json').$type<number[]>().notNull().default([]),
     assignedAssignmentId: integer('assigned_assignment_id').references(() => assignments.id, {
       onDelete: 'set null',
     }),
@@ -1303,6 +1304,8 @@ export const masarOrgConfigs = pgTable(
     requireCamera: boolean('require_camera').notNull().default(true),
     snapshotIntervalSec: integer('snapshot_interval_sec').notNull().default(45),
     requireFullscreen: boolean('require_fullscreen').notNull().default(true),
+    snapshotRetentionDays: integer('snapshot_retention_days').notNull().default(90),
+    lastSnapshotPurgeAt: timestamp('last_snapshot_purge_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -1500,6 +1503,10 @@ export const masarAttemptItems = pgTable(
     isCorrect: boolean('is_correct'),
     responseTimeMs: integer('response_time_ms'),
     isRapidGuess: boolean('is_rapid_guess').notNull().default(false),
+    audioPlayCount: integer('audio_play_count').notNull().default(0),
+    lastAudioPlayedAt: timestamp('last_audio_played_at', { withTimezone: true }),
+    passageId: integer('passage_id'),
+    passageItemOrder: integer('passage_item_order'),
     servedAt: timestamp('served_at', { withTimezone: true }).defaultNow().notNull(),
     answeredAt: timestamp('answered_at', { withTimezone: true }),
   },
@@ -1507,6 +1514,7 @@ export const masarAttemptItems = pgTable(
     uniqueIndex('uq_masar_attempt_items_order').on(table.attemptId, table.itemOrder),
     uniqueIndex('uq_masar_attempt_items_question').on(table.attemptId, table.questionId),
     index('idx_masar_attempt_items_attempt').on(table.attemptId),
+    index('idx_masar_attempt_items_passage').on(table.attemptId, table.passageId),
   ]
 );
 
@@ -1652,6 +1660,160 @@ export const masarStudentGoals = pgTable(
       table.sourceAttemptId
     ),
     index('idx_masar_student_goals_org_student').on(table.organizationId, table.studentUserId),
+  ]
+);
+
+// 49. masar_reading_passages (Stage D: Extended Vowelized Reading Passages — PIRLS / PISA / NAFS)
+export const masarReadingPassages = pgTable(
+  'masar_reading_passages',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }), // NULL = Built-in global platform library; non-null = school-owned passage
+    passageCode: text('passage_code').notNull().unique(),
+    titleAr: text('title_ar').notNull(),
+    gradeBand: text('grade_band').notNull(), // '1-3' | '4-6' | '7-9' | '10-12'
+    frameworkTag: text('framework_tag').notNull().default('PIRLS'), // 'PIRLS' | 'PISA' | 'NAFS'
+    genreAr: text('genre_ar').notNull().default('نص قرائي'),
+    passageTextAr: text('passage_text_ar').notNull(),
+    wordCount: integer('word_count').notNull().default(40),
+    calibratedScale: integer('calibrated_scale').notNull().default(192), // 140..260
+    isPublished: boolean('is_published').notNull().default(true),
+    isSystemSeeded: boolean('is_system_seeded').notNull().default(false),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_masar_passages_org_band').on(table.organizationId, table.gradeBand),
+    index('idx_masar_passages_band_pub').on(table.gradeBand, table.isPublished),
+  ]
+);
+
+// 50. masar_reading_passage_items (Ordered Cognitive Questions Linked to an Extended Reading Passage)
+export const masarReadingPassageItems = pgTable(
+  'masar_reading_passage_items',
+  {
+    id: serial('id').primaryKey(),
+    passageId: integer('passage_id')
+      .notNull()
+      .references(() => masarReadingPassages.id, { onDelete: 'cascade' }),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'cascade' }),
+    itemOrder: integer('item_order').notNull(), // 1..5
+    cognitiveLevel: text('cognitive_level').notNull().default('literal'), // literal | inferential | vocabulary_context | critical_eval
+    calibratedScale: integer('calibrated_scale').notNull().default(192),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_passage_items_order').on(table.passageId, table.itemOrder),
+    uniqueIndex('uq_masar_passage_items_question').on(table.questionId),
+    index('idx_masar_passage_items_passage').on(table.passageId),
+  ]
+);
+
+// 51. user_notification_reads (Persistent read-state for Closed-Loop Role-Aware Notification Center)
+export const userNotificationReads = pgTable(
+  'user_notification_reads',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    notificationKey: text('notification_key').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_user_notification_reads_key').on(table.userId, table.notificationKey),
+    index('idx_user_notification_reads_user_org').on(table.userId, table.organizationId),
+  ]
+);
+
+// 52. Bundle 3 — Oral Reading Fluency (ORF / WCPM) Attempts
+export const oralFluencyAttempts = pgTable(
+  'oral_fluency_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    studentUserId: integer('student_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    passageCode: text('passage_code').notNull(),
+    passageTitleAr: text('passage_title_ar').notNull(),
+    gradeBand: text('grade_band').notNull(), // '1-3' | '4-6' | '7-9' | '10-12'
+    wordCount: integer('word_count').notNull(),
+    durationSeconds: integer('duration_seconds').notNull(),
+    wordsCorrect: integer('words_correct').notNull(),
+    omittedCount: integer('omitted_count').notNull().default(0),
+    substitutedCount: integer('substituted_count').notNull().default(0),
+    wcpm: integer('wcpm').notNull(),
+    accuracyPct: integer('accuracy_pct').notNull(),
+    benchmarkWcpm: integer('benchmark_wcpm').notNull(),
+    benchmarkStatus: text('benchmark_status').notNull(), // 'above_benchmark' | 'on_benchmark' | 'needs_support'
+    transcriptText: text('transcript_text').notNull().default(''),
+    alignmentJson: jsonb('alignment_json')
+      .$type<
+        Array<{
+          targetWord: string;
+          spokenWord: string | null;
+          status: 'correct' | 'substituted' | 'omitted';
+        }>
+      >()
+      .default([])
+      .notNull(),
+    feedbackAr: text('feedback_ar').notNull(),
+    transcriptionMode: text('transcription_mode').notNull().default('gemini_audio'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_oral_fluency_student_created').on(table.studentUserId, table.createdAt),
+    index('idx_oral_fluency_org_created').on(table.organizationId, table.createdAt),
+  ]
+);
+
+// 53. Bundle 3 — Parent 10-Min Home Micro-Activity Check-Ins
+export const parentHomeActivityLogs = pgTable(
+  'parent_home_activity_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    parentUserId: integer('parent_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    weekKey: text('week_key').notNull(), // e.g., '2026-W52'
+    activityKey: text('activity_key').notNull(),
+    activityTitleAr: text('activity_title_ar').notNull(),
+    targetSkillTitleAr: text('target_skill_title_ar').notNull(),
+    completed: boolean('completed').notNull().default(true),
+    engagementRating: text('engagement_rating'), // 'easy' | 'just_right' | 'challenging' | null
+    parentNoteAr: text('parent_note_ar'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_parent_home_activity_week').on(
+      table.studentId,
+      table.weekKey,
+      table.activityKey
+    ),
+    index('idx_parent_home_activity_org_student').on(table.organizationId, table.studentId),
   ]
 );
 

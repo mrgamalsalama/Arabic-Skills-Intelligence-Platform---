@@ -1,26 +1,78 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { AdminPortalScreen } from './components/auth/AdminPortalScreen.tsx';
 import { SignInScreen } from './components/auth/SignInScreen.tsx';
+import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
 import { AppShell } from './components/layout/AppShell.tsx';
 import { InteractiveOnboardingGuide } from './components/onboarding/InteractiveOnboardingGuide.tsx';
-import { OverviewView, type NavSection } from './components/views/OverviewView.tsx';
-import { PracticeHubView } from './components/views/PracticeHubView.tsx';
-import { QuestionBankView } from './components/views/QuestionBankView.tsx';
-import { SkillsMapView } from './components/views/SkillsMapView.tsx';
-import { OrganizationsView } from './components/views/OrganizationsView.tsx';
-import { MembersView } from './components/views/MembersView.tsx';
-import { ClassroomsView } from './components/views/ClassroomsView.tsx';
-import { AuditLogsView } from './components/views/AuditLogsView.tsx';
-import { TeacherWorkspaceView } from './components/views/TeacherWorkspaceView.tsx';
-import { ParentPortalView } from './components/views/ParentPortalView.tsx';
-import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.tsx';
-import { TracksHubView } from './components/views/TracksHubView.tsx';
-import { SubscriptionsView } from './components/views/SubscriptionsView.tsx';
-import { AiTutorView } from './components/views/AiTutorView.tsx';
-import { MasarView } from './components/views/MasarView.tsx';
+import type { NavSection } from './components/views/OverviewView.tsx';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator.tsx';
 import type { TrackType } from './shared/skills.ts';
+
+const OverviewView = lazy(() =>
+  import('./components/views/OverviewView.tsx').then((m) => ({ default: m.OverviewView }))
+);
+const PracticeHubView = lazy(() =>
+  import('./components/views/PracticeHubView.tsx').then((m) => ({ default: m.PracticeHubView }))
+);
+const QuestionBankView = lazy(() =>
+  import('./components/views/QuestionBankView.tsx').then((m) => ({ default: m.QuestionBankView }))
+);
+const SkillsMapView = lazy(() =>
+  import('./components/views/SkillsMapView.tsx').then((m) => ({ default: m.SkillsMapView }))
+);
+const OrganizationsView = lazy(() =>
+  import('./components/views/OrganizationsView.tsx').then((m) => ({ default: m.OrganizationsView }))
+);
+const MembersView = lazy(() =>
+  import('./components/views/MembersView.tsx').then((m) => ({ default: m.MembersView }))
+);
+const ClassroomsView = lazy(() =>
+  import('./components/views/ClassroomsView.tsx').then((m) => ({ default: m.ClassroomsView }))
+);
+const AuditLogsView = lazy(() =>
+  import('./components/views/AuditLogsView.tsx').then((m) => ({ default: m.AuditLogsView }))
+);
+const TeacherWorkspaceView = lazy(() =>
+  import('./components/views/TeacherWorkspaceView.tsx').then((m) => ({
+    default: m.TeacherWorkspaceView,
+  }))
+);
+const ParentPortalView = lazy(() =>
+  import('./components/views/ParentPortalView.tsx').then((m) => ({ default: m.ParentPortalView }))
+);
+const ExecutiveReportsView = lazy(() =>
+  import('./components/views/ExecutiveReportsView.tsx').then((m) => ({
+    default: m.ExecutiveReportsView,
+  }))
+);
+const TracksHubView = lazy(() =>
+  import('./components/views/TracksHubView.tsx').then((m) => ({ default: m.TracksHubView }))
+);
+const SubscriptionsView = lazy(() =>
+  import('./components/views/SubscriptionsView.tsx').then((m) => ({
+    default: m.SubscriptionsView,
+  }))
+);
+const AiTutorView = lazy(() =>
+  import('./components/views/AiTutorView.tsx').then((m) => ({ default: m.AiTutorView }))
+);
+const MasarView = lazy(() =>
+  import('./components/views/MasarView.tsx').then((m) => ({ default: m.MasarView }))
+);
+
+function SectionLoadingFallback() {
+  return (
+    <div className="min-h-[360px] flex items-center justify-center p-8">
+      <div className="text-center space-y-3">
+        <div className="w-9 h-9 rounded-xl bg-[#0F5C5C]/10 border border-[#0F5C5C]/20 flex items-center justify-center mx-auto">
+          <div className="w-4 h-4 rounded-full border-2 border-[#0F5C5C] border-t-transparent animate-spin" />
+        </div>
+        <p className="text-sm text-slate-600">جاري تحميل القسم...</p>
+      </div>
+    </div>
+  );
+}
 
 function PlatformWorkspace() {
   const {
@@ -334,7 +386,13 @@ function PlatformWorkspace() {
       onSelectSection={(sec) => handleNavigate(sec)}
       onReplayOnboarding={handleOpenOnboarding}
     >
-      {renderSection()}
+      <ErrorBoundary
+        key={activeSection}
+        scopeLabel={activeSection}
+        onResetHome={() => handleNavigate('overview')}
+      >
+        <Suspense fallback={<SectionLoadingFallback />}>{renderSection()}</Suspense>
+      </ErrorBoundary>
 
       <InteractiveOnboardingGuide
         organizationId={activeOrgId}
@@ -347,9 +405,11 @@ function PlatformWorkspace() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <PlatformWorkspace />
-      <OfflineIndicator />
-    </AuthProvider>
+    <ErrorBoundary scopeLabel="root">
+      <AuthProvider>
+        <PlatformWorkspace />
+        <OfflineIndicator />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

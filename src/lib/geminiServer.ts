@@ -218,3 +218,70 @@ export async function generateArabicSpeechWav(text: string): Promise<{
   };
 }
 
+export const ARABIC_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+
+const ALLOWED_ORF_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/mp3',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/aac',
+]);
+
+/**
+ * Transcribes a student's recorded Arabic oral reading audio strictly verbatim
+ * via Gemini 3.5 Transcribe on v1beta. Server-side only; never masks upstream errors.
+ */
+export async function transcribeArabicReadingAudio(params: {
+  base64Audio: string;
+  mimeType: string;
+}): Promise<{ transcriptText: string; modelName: string }> {
+  const normalizedMime = params.mimeType.split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_ORF_AUDIO_MIMES.has(normalizedMime)) {
+    throw new Error('صيغة التسجيل الصوتي غير مدعومة. يرجى استخدام الميكروفون أو ملف WAV/MP3/WebM.');
+  }
+
+  const cleanedBase64 = params.base64Audio.replace(/^data:[^;]+;base64,/, '').trim();
+  if (cleanedBase64.length < 200) {
+    throw new Error('التسجيل الصوتي قصير جدًا أو فارغ. يرجى القراءة بصوت واضح ثم إيقاف التسجيل.');
+  }
+  if (cleanedBase64.length > 5_500_000) {
+    throw new Error('حجم التسجيل الصوتي يتجاوز الحد المسموح (4 ميغابايت). يرجى تسجيل فقرة لا تتجاوز 90 ثانية.');
+  }
+
+  const audioAi = getAudioGeminiClient();
+
+  const interaction = await withGeminiRetry(() =>
+    audioAi.interactions.create({
+      model: ARABIC_TRANSCRIBE_MODEL,
+      input: [
+        {
+          type: 'audio',
+          data: cleanedBase64,
+          mime_type: normalizedMime === 'audio/x-wav' ? 'audio/wav' : normalizedMime,
+        },
+        {
+          type: 'text',
+          text: 'استخرج النص العربي المنطوق في هذا التسجيل حرفيًا كما قرأه الطالب بالضبط دون تصحيح الأخطاء اللغوية ودون إضافة أي شرح أو علامات خارج النص المنطوق.',
+        },
+      ],
+      store: false,
+    })
+  );
+
+  const transcriptText = (interaction.output_text ?? '').trim();
+  if (!transcriptText) {
+    throw new Error('لم يتم التقاط كلام عربي واضح في التسجيل. يرجى التأكد من الميكروفون وإعادة القراءة بصوت واضح.');
+  }
+
+  return {
+    transcriptText,
+    modelName: ARABIC_TRANSCRIBE_MODEL,
+  };
+}
+
+

@@ -18,6 +18,7 @@ import {
   apiClient,
   type ExamBlueprintDetailClientDto,
   type ExamBlueprintSummaryClientDto,
+  type ExamCatalogPassageOptionClientDto,
   type ExamCatalogUnitOptionClientDto,
 } from '../../lib/apiClient.ts';
 import type { TeacherClassroomOptionDto } from '../../shared/types.ts';
@@ -34,10 +35,14 @@ type ExamViewTab = 'student_sheet' | 'answer_key' | 'specifications';
 type PrintBundleMode = 'student_only' | 'teacher_key_specs' | 'full_pack';
 
 const SUBJECT_ORDER: Array<{ code: string; labelAr: string }> = [
+  { code: 'RD', labelAr: 'الفهم القرائي' },
+  { code: 'VC', labelAr: 'المفردات والدلالة' },
   { code: 'GR', labelAr: 'النحو والتراكيب' },
-  { code: 'SP', labelAr: 'الإملاء والخط' },
   { code: 'MO', labelAr: 'الصرف وبنية الكلمة' },
+  { code: 'SP', labelAr: 'الإملاء والخط' },
   { code: 'RH', labelAr: 'البلاغة والتذوّق' },
+  { code: 'WR', labelAr: 'التعبير والكتابة' },
+  { code: 'LC', labelAr: 'الاستماع والفهم المسموع' },
 ];
 
 const COGNITIVE_BUCKET_LABEL: Record<
@@ -64,6 +69,7 @@ export function ExamBlueprintBuilderPanel({
   onAssigned,
 }: ExamBlueprintBuilderPanelProps) {
   const [units, setUnits] = useState<ExamCatalogUnitOptionClientDto[]>([]);
+  const [passages, setPassages] = useState<ExamCatalogPassageOptionClientDto[]>([]);
   const [savedBlueprints, setSavedBlueprints] = useState<ExamBlueprintSummaryClientDto[]>([]);
   const [activeBlueprint, setActiveBlueprint] = useState<ExamBlueprintDetailClientDto | null>(null);
 
@@ -78,6 +84,7 @@ export function ExamBlueprintBuilderPanel({
   const [title, setTitle] = useState('اختبار قياس إتقان المهارات اللغوية');
   const [gradeLabel, setGradeLabel] = useState('المرحلة المتوسطة');
   const [selectedUnitCodes, setSelectedUnitCodes] = useState<string[]>([]);
+  const [selectedPassageIds, setSelectedPassageIds] = useState<number[]>([]);
   const [totalQuestions, setTotalQuestions] = useState(12);
   const [marksPerQuestion, setMarksPerQuestion] = useState(1);
   const [recallPct, setRecallPct] = useState(30);
@@ -108,6 +115,7 @@ export function ExamBlueprintBuilderPanel({
     try {
       const res = await apiClient.listExamBlueprints(organizationId);
       setUnits(res.units);
+      setPassages(res.passages ?? []);
       setSavedBlueprints(res.blueprints);
       if (res.units.length > 0) {
         setSelectedUnitCodes((prev) =>
@@ -184,9 +192,19 @@ export function ExamBlueprintBuilderPanel({
     setAnalysisPct(n);
   };
 
+  const togglePassageId = (passageId: number) => {
+    setSelectedPassageIds((prev) => {
+      if (prev.includes(passageId)) {
+        return prev.filter((id) => id !== passageId);
+      }
+      if (prev.length >= 2) return prev;
+      return [...prev, passageId];
+    });
+  };
+
   const handleGenerate = async () => {
-    if (selectedUnitCodes.length === 0) {
-      setError('يرجى اختيار وحدة دراسية واحدة على الأقل لتوليد الاختبار.');
+    if (selectedUnitCodes.length === 0 && selectedPassageIds.length === 0) {
+      setError('يرجى اختيار وحدة دراسية أو نص فهم قرائي ممتد واحد على الأقل لتوليد الاختبار.');
       return;
     }
     if (title.trim().length < 3) {
@@ -203,6 +221,7 @@ export function ExamBlueprintBuilderPanel({
         gradeLabel: gradeLabel.trim() || 'عام',
         classroomId: assignClassroomId || null,
         unitCodes: selectedUnitCodes,
+        passageIds: selectedPassageIds,
         totalQuestions,
         marksPerQuestion,
         cognitiveDistribution: {
@@ -221,6 +240,7 @@ export function ExamBlueprintBuilderPanel({
           totalQuestions: res.blueprint.totalQuestions,
           totalMarks: res.blueprint.totalMarks,
           unitCodes: res.blueprint.unitCodes,
+          passageIds: res.blueprint.passageIds ?? [],
           cognitiveDistribution: res.blueprint.cognitiveDistribution,
           assignedAssignmentId: res.blueprint.assignedAssignmentId,
           createdAt: res.blueprint.createdAt,
@@ -579,14 +599,73 @@ export function ExamBlueprintBuilderPanel({
               </div>
             )}
 
+            {/* Optional Extended Reading Passages (PIRLS / PISA / NAFS) */}
+            {passages.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-800">
+                    إرفاق نصوص الفهم القرائي الممتدة (PIRLS / PISA / نافس) — اختياري (حتى نصّين)
+                  </span>
+                  {selectedPassageIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPassageIds([])}
+                      className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      إلغاء النصوص ({selectedPassageIds.length})
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-xl p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-50/60">
+                  {passages.map((p) => {
+                    const checked = selectedPassageIds.includes(p.id);
+                    const disabled = !checked && selectedPassageIds.length >= 2;
+                    return (
+                      <label
+                        key={p.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs transition-colors ${
+                          checked
+                            ? 'bg-teal-50 border-[#0F5C5C] text-slate-900 font-medium cursor-pointer'
+                            : disabled
+                            ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={disabled}
+                            onChange={() => togglePassageId(p.id)}
+                            className="accent-[#0F5C5C] shrink-0"
+                          />
+                          <span className="truncate">{p.titleAr}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500 tabular-nums shrink-0">
+                          {p.frameworkTag} · {p.questionsCount} س
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-xs text-slate-500 tabular-nums">
                 الدرجة الكلية المتوقعة:{' '}
                 <strong className="text-slate-900">{totalQuestions * marksPerQuestion} درجة</strong>
+                {selectedPassageIds.length > 0 && (
+                  <span className="mr-2 text-[#0F5C5C]">
+                    · {selectedPassageIds.length} نص قرائي مرفق
+                  </span>
+                )}
               </div>
               <button
                 type="button"
-                disabled={generating || selectedUnitCodes.length === 0}
+                disabled={
+                  generating || (selectedUnitCodes.length === 0 && selectedPassageIds.length === 0)
+                }
                 onClick={() => void handleGenerate()}
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#0F5C5C] hover:bg-[#0B4747] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
               >
@@ -825,8 +904,17 @@ export function ExamBlueprintBuilderPanel({
                 </div>
               </div>
 
-              <div className="space-y-5">
-                {activeBlueprint.questions.map((q) => (
+              {(() => {
+                const attachedPassages = activeBlueprint.passages ?? [];
+                const passageQuestionIdSet = new Set(
+                  attachedPassages.flatMap((p) => p.questionIds)
+                );
+                const questionById = new Map(activeBlueprint.questions.map((q) => [q.id, q]));
+                const remainingQuestions = activeBlueprint.questions.filter(
+                  (q) => !passageQuestionIdSet.has(q.id)
+                );
+
+                const renderQuestionBlock = (q: ExamBlueprintDetailClientDto['questions'][number]) => (
                   <div
                     key={q.id}
                     className="print-avoid-break pb-4 border-b border-slate-200 last:border-b-0 space-y-2.5"
@@ -863,8 +951,54 @@ export function ExamBlueprintBuilderPanel({
                       </div>
                     )}
                   </div>
-                ))}
-              </div>
+                );
+
+                return (
+                  <div className="space-y-6">
+                    {attachedPassages.map((passage, pIdx) => {
+                      const boundQuestions = passage.questionIds
+                        .map((qid) => questionById.get(qid))
+                        .filter(
+                          (
+                            item
+                          ): item is ExamBlueprintDetailClientDto['questions'][number] =>
+                            Boolean(item)
+                        );
+                      return (
+                        <div key={passage.id} className="space-y-4">
+                          <div className="print-avoid-break rounded-xl border-2 border-slate-700 bg-slate-50/70 p-4 space-y-2">
+                            <div className="flex items-center justify-between gap-2 border-b border-slate-300 pb-2">
+                              <h5 className="font-display text-sm font-bold text-slate-900">
+                                نص الفهم القرائي ({pIdx + 1}): {passage.titleAr}
+                              </h5>
+                              <span className="text-[11px] font-semibold text-[#0F5C5C]">
+                                اقرأ النص الآتي بعناية ثم أجب عن الأسئلة التي تليه ({passage.frameworkTag})
+                              </span>
+                            </div>
+                            <p className="text-sm leading-8 text-slate-900 whitespace-pre-line font-medium">
+                              {passage.passageTextAr}
+                            </p>
+                          </div>
+                          <div className="space-y-4">
+                            {boundQuestions.map((q) => renderQuestionBlock(q))}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {remainingQuestions.length > 0 && (
+                      <div className="space-y-5">
+                        {attachedPassages.length > 0 && (
+                          <div className="border-b border-slate-300 pb-1.5 text-xs font-bold text-slate-700">
+                            أسئلة المهارات اللغوية والوحدات الدراسية
+                          </div>
+                        )}
+                        {remainingQuestions.map((q) => renderQuestionBlock(q))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 2. TEACHER ANSWER KEY & EXPLANATIONS */}

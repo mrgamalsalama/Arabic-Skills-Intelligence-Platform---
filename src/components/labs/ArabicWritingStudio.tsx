@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import {
   WRITING_RUBRIC_CRITERIA,
   analyzeArabicWritingMetrics,
 } from '../../shared/arabicWriting.ts';
+import { LongitudinalWritingPortfolioPanel } from './LongitudinalWritingPortfolioPanel.tsx';
 
 interface ArabicWritingStudioProps {
   organizationId: number | null;
@@ -49,6 +51,8 @@ export function ArabicWritingStudio({ organizationId }: ArabicWritingStudioProps
   const [draftText, setDraftText] = useState('');
   const [showScaffold, setShowScaffold] = useState(true);
   const [activeResult, setActiveResult] = useState<WritingSubmissionClientDto | null>(null);
+  const [studioMode, setStudioMode] = useState<'compose' | 'portfolio'>('compose');
+  const [portfolioRefreshKey, setPortfolioRefreshKey] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -131,6 +135,7 @@ export function ArabicWritingStudio({ organizationId }: ArabicWritingStudioProps
       });
       setActiveResult(res.submission);
       setMySubmissions((prev) => [res.submission, ...prev.filter((s) => s.id !== res.submission.id)]);
+      setPortfolioRefreshKey((k) => k + 1);
       // Refresh prompts so latest submission status updates cleanly
       const promptsRes = await apiClient.listWritingPrompts(organizationId);
       setPrompts(promptsRes.prompts);
@@ -241,8 +246,48 @@ export function ArabicWritingStudio({ organizationId }: ArabicWritingStudioProps
 
   return (
     <div className="space-y-5">
-      {/* Prompt Selector Header */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      {/* Studio Mode Switch: Compose vs Longitudinal Writing Portfolio */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setStudioMode('compose')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              studioMode === 'compose'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <FilePenLine className="w-3.5 h-3.5" />
+            <span>ورشة الكتابة والتعبير</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStudioMode('portfolio')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              studioMode === 'portfolio'
+                ? 'bg-[#0F5C5C] text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            <span>
+              ملف تطور الكتابة الممتد
+              {mySubmissions.length > 0 ? ` (${mySubmissions.length})` : ''}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {studioMode === 'portfolio' ? (
+        <LongitudinalWritingPortfolioPanel
+          organizationId={organizationId}
+          refreshKey={portfolioRefreshKey}
+        />
+      ) : (
+        <>
+          {/* Prompt Selector Header */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="text-xs font-medium text-[#0F5C5C]">
@@ -813,6 +858,8 @@ export function ArabicWritingStudio({ organizationId }: ArabicWritingStudioProps
             </section>
           </aside>
         </div>
+      )}
+        </>
       )}
     </div>
   );

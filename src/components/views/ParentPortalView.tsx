@@ -27,6 +27,7 @@ import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shar
 import { MasarStudentA4ReportModal } from '../masar/MasarPrintableReportModal.tsx';
 import { MasarGrowthGoalCard } from '../masar/MasarGrowthGoalCard.tsx';
 import { ParentWeeklyDigestCard } from '../parent/ParentWeeklyDigestCard.tsx';
+import { ParentHomeMicroActivitiesCard } from '../parent/ParentHomeMicroActivitiesCard.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
 interface ParentPortalViewProps {
@@ -250,6 +251,12 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
 
               {/* Weekly Digest & 10-Minute Printable Home Support Plan */}
               <ParentWeeklyDigestCard
+                organizationId={activeOrgId}
+                studentId={activeChild.studentId}
+              />
+
+              {/* Actionable 10-Min Home Micro-Activities with Parent Check-Ins & Streak */}
+              <ParentHomeMicroActivitiesCard
                 organizationId={activeOrgId}
                 studentId={activeChild.studentId}
               />

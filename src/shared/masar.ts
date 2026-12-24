@@ -662,8 +662,37 @@ export interface MasarOrgConfigDto {
   requireCamera: boolean;
   snapshotIntervalSec: number;
   requireFullscreen: boolean;
+  snapshotRetentionDays: number;
+  lastSnapshotPurgeAt: string | null;
   platformUpdatedAt: string | null;
   schoolUpdatedAt: string | null;
+}
+
+export interface MasarSnapshotRetentionSummaryDto {
+  organizationId: number;
+  retentionDays: number;
+  totalSnapshots: number;
+  expiredSnapshots: number;
+  lastPurgedAt: string | null;
+}
+
+export type MasarLiveRadarEventType =
+  | 'connected'
+  | 'student_joined'
+  | 'preflight_completed'
+  | 'answer_submitted'
+  | 'integrity_event'
+  | 'proctor_decision'
+  | 'session_status_changed'
+  | 'retest_updated';
+
+export interface MasarLiveRadarEventDto {
+  sessionId: number;
+  organizationId: number;
+  type: MasarLiveRadarEventType;
+  attemptId: number | null;
+  studentUserId: number | null;
+  timestamp: string;
 }
 
 export interface MasarSuperAdminOrgRowDto extends MasarOrgConfigDto {
@@ -773,12 +802,52 @@ export interface MasarLiveSessionDetailDto {
   recentEvents: MasarIntegrityEventDto[];
 }
 
+export const MASAR_AUDIO_MAX_PLAYS = 2;
+
+export type MasarQuestionAudioReason = 'listening_item' | 'early_grade_support';
+
+export interface MasarQuestionAudioMetaDto {
+  enabled: boolean;
+  reason: MasarQuestionAudioReason | null;
+  labelAr: string;
+  helperNoteAr: string;
+  playCount: number;
+  maxPlays: number;
+  remainingPlays: number;
+  speechTextAr: string;
+  speechRate: number;
+}
+
+export type MasarPassageFrameworkTag = 'PIRLS' | 'PISA' | 'NAFS';
+
+export type MasarPassageCognitiveLevel =
+  | 'literal'
+  | 'inferential'
+  | 'vocabulary_context'
+  | 'critical_eval';
+
+export interface MasarServedPassageContextDto {
+  passageId: number;
+  passageCode: string;
+  titleAr: string;
+  gradeBand: MasarStageKey;
+  frameworkTag: MasarPassageFrameworkTag;
+  genreAr: string;
+  passageTextAr: string;
+  wordCount: number;
+  bundleIndex: number;
+  bundleTotal: number;
+  cognitiveLevel: MasarPassageCognitiveLevel;
+  cognitiveLevelLabelAr: string;
+}
+
 export interface MasarServedQuestionDto {
   attemptItemId: number;
   itemOrder: number;
   totalQuestions: number;
   domainCode: MasarDomainCode;
   domainLabelAr: string;
+  subjectCode?: string;
   questionId: number;
   questionType: 'mcq' | 'true_false' | 'fill_blank' | 'error_spotting' | 'classification';
   questionText: string;
@@ -787,6 +856,8 @@ export interface MasarServedQuestionDto {
     categories: Array<{ key: string; label: string }>;
     items: Array<{ key: string; text: string }>;
   };
+  audio?: MasarQuestionAudioMetaDto;
+  passage?: MasarServedPassageContextDto;
 }
 
 export interface MasarAttemptSummaryDto {
@@ -1823,6 +1894,215 @@ export function computeMasarGoalProjection(params: {
     gradeNormTargetMean: norm.springMean,
   };
 }
+
+// ============================================================================
+// Stage C: Interactive Arabic Audio Read-Aloud (Listening LC & Early Grades 1-3)
+// ============================================================================
+
+const MASAR_OPTION_KEY_SPEECH_AR: Record<string, string> = {
+  A: 'أ',
+  B: 'ب',
+  C: 'ج',
+  D: 'د',
+  E: 'هـ',
+  TRUE: 'صواب',
+  FALSE: 'خطأ',
+};
+
+export function sanitizeMasarArabicSpeechText(raw: string): string {
+  return raw
+    .replace(/_{2,}/g, ' فراغ ')
+    .replace(/\.{3,}|…/g, '، ')
+    .replace(/\(\s*\)/g, ' فراغ ')
+    .replace(/[*#`~<>]/g, ' ')
+    .replace(/\r?\n+/g, '. ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isMasarQuestionAudioEligible(params: {
+  subjectCode: string;
+  gradeLevel: number;
+}): { enabled: boolean; reason: MasarQuestionAudioReason | null } {
+  const upperSubject = (params.subjectCode || '').trim().toUpperCase();
+  if (upperSubject === 'LC') {
+    return { enabled: true, reason: 'listening_item' };
+  }
+  const safeGrade = Math.max(1, Math.min(12, Math.round(params.gradeLevel || 4)));
+  if (safeGrade <= 3) {
+    return { enabled: true, reason: 'early_grade_support' };
+  }
+  return { enabled: false, reason: null };
+}
+
+/**
+ * Builds the deterministic Arabic read-aloud metadata for a Masar question.
+ * Enabled automatically for Listening Comprehension (LC) items across all grades (1-12)
+ * and for ALL items served to Early Grades students (Grades 1-3), capped at 2 listens.
+ */
+export function buildMasarQuestionAudioMeta(params: {
+  subjectCode: string;
+  gradeLevel: number;
+  questionText: string;
+  questionType: string;
+  options?: Array<{ optionKey: string; optionText: string }>;
+  classificationMeta?: {
+    categories: Array<{ key: string; label: string }>;
+    items: Array<{ key: string; text: string }>;
+  };
+  playCount: number;
+}): MasarQuestionAudioMetaDto {
+  const eligibility = isMasarQuestionAudioEligible({
+    subjectCode: params.subjectCode,
+    gradeLevel: params.gradeLevel,
+  });
+
+  const safePlayCount = Math.max(0, Math.floor(params.playCount || 0));
+  const remainingPlays = Math.max(0, MASAR_AUDIO_MAX_PLAYS - safePlayCount);
+  const safeGrade = Math.max(1, Math.min(12, Math.round(params.gradeLevel || 4)));
+
+  if (!eligibility.enabled || !eligibility.reason) {
+    return {
+      enabled: false,
+      reason: null,
+      labelAr: '',
+      helperNoteAr: '',
+      playCount: safePlayCount,
+      maxPlays: MASAR_AUDIO_MAX_PLAYS,
+      remainingPlays,
+      speechTextAr: '',
+      speechRate: 0.95,
+    };
+  }
+
+  const speechParts: string[] = [];
+  const cleanedStem = sanitizeMasarArabicSpeechText(params.questionText);
+  if (cleanedStem) {
+    speechParts.push(cleanedStem);
+  }
+
+  // For Early Grades (1-3), also read answer options aloud to support emerging readers
+  if (safeGrade <= 3) {
+    if (
+      (params.questionType === 'mcq' ||
+        params.questionType === 'true_false' ||
+        params.questionType === 'error_spotting') &&
+      Array.isArray(params.options) &&
+      params.options.length > 0
+    ) {
+      const spokenOptions = params.options
+        .map((opt) => {
+          const spokenKey =
+            MASAR_OPTION_KEY_SPEECH_AR[opt.optionKey.trim().toUpperCase()] ?? opt.optionKey;
+          const cleanOpt = sanitizeMasarArabicSpeechText(opt.optionText);
+          return `الخيار ${spokenKey}: ${cleanOpt}`;
+        })
+        .join('. ');
+      if (spokenOptions) {
+        speechParts.push(`الخيارات المتاحة: ${spokenOptions}.`);
+      }
+    } else if (
+      params.questionType === 'classification' &&
+      params.classificationMeta &&
+      params.classificationMeta.items.length > 0
+    ) {
+      const cats = params.classificationMeta.categories.map((c) => c.label).join('، أو ');
+      const items = params.classificationMeta.items.map((i) => i.text).join('، و');
+      speechParts.push(`صنّف الكلمات الآتية: ${items}، إلى الفئات: ${cats}.`);
+    }
+  }
+
+  const speechRate = safeGrade <= 2 ? 0.84 : safeGrade === 3 ? 0.9 : 0.95;
+
+  const isListening = eligibility.reason === 'listening_item';
+  return {
+    enabled: true,
+    reason: eligibility.reason,
+    labelAr: isListening
+      ? 'قراءة صوتية لسؤال الفهم السماعي'
+      : 'القراءة الصوتية المساندة للصفوف الأولية (1–3)',
+    helperNoteAr: isListening
+      ? 'استمع جيدًا لنص السؤال؛ يُسمح بالتشغيل مرتين كحد أقصى لكل سؤال وفق معايير القياس.'
+      : 'قراءة عربية مساندة لنص السؤال وخياراته بحد أقصى مرتين لكل سؤال.',
+    playCount: safePlayCount,
+    maxPlays: MASAR_AUDIO_MAX_PLAYS,
+    remainingPlays,
+    speechTextAr: speechParts.join('. '),
+    speechRate,
+  };
+}
+
+// ============================================================================
+// Stage D: Extended Reading Passages (PIRLS / PISA / NAFS Testlet Bundles)
+// ============================================================================
+
+export const MASAR_PASSAGE_COGNITIVE_LABELS: Record<
+  MasarPassageCognitiveLevel,
+  { labelAr: string; shortAr: string }
+> = {
+  literal: {
+    labelAr: 'الفهم الصريح واستخراج المعلومة المباشرة',
+    shortAr: 'فهم صريح',
+  },
+  inferential: {
+    labelAr: 'الاستنتاج والربط الضمني بين الأفكار',
+    shortAr: 'فهم استنتاجي',
+  },
+  vocabulary_context: {
+    labelAr: 'دلالة المفردات والتراكيب في السياق',
+    shortAr: 'مفردات وسياق',
+  },
+  critical_eval: {
+    labelAr: 'التحليل النقدي وتقويم الحجج والأساليب',
+    shortAr: 'تقويم ونقد',
+  },
+};
+
+export const MASAR_PASSAGE_FRAMEWORK_LABELS: Record<MasarPassageFrameworkTag, string> = {
+  PIRLS: 'PIRLS — القراءة التأسيسية',
+  PISA: 'PISA — التحليل القرائي المتقدم',
+  NAFS: 'نافس — المعيار الوطني للقراءة',
+};
+
+export interface MasarPassageQuestionAdminDto {
+  id?: number;
+  questionId?: number;
+  itemOrder: number;
+  cognitiveLevel: MasarPassageCognitiveLevel;
+  cognitiveLevelLabelAr?: string;
+  calibratedScale: number;
+  questionText: string;
+  options: Array<{ optionKey: string; optionText: string }>;
+  correctOptionKey: string;
+  explanationAr?: string;
+}
+
+export interface MasarReadingPassageAdminDto {
+  id: number;
+  organizationId: number | null;
+  scope: 'platform_library' | 'school_custom';
+  canEdit: boolean;
+  passageCode: string;
+  titleAr: string;
+  gradeBand: MasarStageKey;
+  frameworkTag: MasarPassageFrameworkTag;
+  genreAr: string;
+  passageTextAr: string;
+  wordCount: number;
+  calibratedScale: number;
+  isPublished: boolean;
+  isSystemSeeded: boolean;
+  questions: MasarPassageQuestionAdminDto[];
+  updatedAt: string;
+}
+
+export function countMasarArabicWords(text: string): number {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return 0;
+  return cleaned.split(' ').filter((tok) => /[\u0600-\u06FFa-zA-Z0-9]/.test(tok)).length;
+}
+
+
 
 
 

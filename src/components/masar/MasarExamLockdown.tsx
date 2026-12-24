@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Camera,
   CameraOff,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
   type MasarServedQuestionDto,
 } from '../../shared/masar.ts';
 import { MasarStudentReportCard } from './MasarAnalyticsPanel.tsx';
+import { MasarQuestionAudioBar } from './MasarQuestionAudioBar.tsx';
 
 interface MasarExamLockdownProps {
   organizationId: number;
@@ -70,6 +72,9 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
   const [classificationMap, setClassificationMap] = useState<Record<string, string>>({});
   const [submittingAnswer, setSubmittingAnswer] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [passageFontSize, setPassageFontSize] = useState<'normal' | 'large' | 'xlarge'>(
+    initialAttempt.gradeLevel <= 3 ? 'large' : 'normal'
+  );
   const questionShownAtRef = useRef<number>(Date.now());
 
   // Integrity Radar & Privacy Blur Curtain state
@@ -91,6 +96,13 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
     }
     if (typeof document !== 'undefined' && document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser cancel quirks
+      }
     }
   }, []);
 
@@ -758,6 +770,12 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
                   <li>
                     الاختبار تكيّفي: يتغير مستوى السؤال حسب أدائك ولا يمكن الرجوع للسؤال السابق بعد تأكيده.
                   </li>
+                  {attempt.gradeLevel <= 3 && (
+                    <li>
+                      <strong className="text-slate-900">القراءة الصوتية المساندة مفعّلة:</strong>{' '}
+                      يمكنك الاستماع لقراءة كل سؤال وخياراته باللغة العربية مرتين كحد أقصى.
+                    </li>
+                  )}
                 </ul>
               </div>
 
@@ -907,7 +925,7 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
 
       {/* Main Question Canvas (blurred instantly when privacy curtain or suspension is active) */}
       <main
-        className={`relative z-20 flex-1 overflow-y-auto px-4 py-8 flex items-start justify-center transition-all ${
+        className={`relative z-20 flex-1 overflow-y-auto px-4 py-6 md:py-8 flex items-start justify-center transition-all ${
           isBlurred ? 'blur-xl pointer-events-none select-none' : ''
         }`}
       >
@@ -916,131 +934,252 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
             جاري تجهيز السؤال التكيفي التالي...
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full p-6 md:p-8 space-y-6">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 text-xs text-slate-500">
-              <span>{question.domainLabelAr}</span>
-              <span className="tabular-nums font-semibold text-[#0F5C5C]">
-                سؤال {question.itemOrder} / {question.totalQuestions}
-              </span>
-            </div>
+          <div
+            className={
+              question.passage
+                ? 'max-w-6xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                : 'max-w-3xl w-full'
+            }
+          >
+            {/* Stage D: Sticky Vowelized Extended Reading Passage Pane (PIRLS / PISA Split-Screen) */}
+            {question.passage && (
+              <aside className="lg:col-span-6 lg:sticky lg:top-0 lg:max-h-[calc(100vh-9.5rem)] overflow-y-auto bg-white border border-slate-200 rounded-2xl p-6 md:p-7 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
+                    <BookOpen className="w-4 h-4 text-[#0F5C5C] shrink-0" />
+                    <span className="font-semibold text-[#0F5C5C]">
+                      نص الفهم القرائي ({question.passage.frameworkTag})
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{question.passage.genreAr}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{question.passage.wordCount} كلمة</span>
+                  </div>
 
-            <div className="text-lg md:text-xl font-bold text-slate-900 leading-relaxed whitespace-pre-line">
-              {question.questionText}
-            </div>
-
-            {/* Interactive Question Inputs by Type */}
-            {(question.questionType === 'mcq' ||
-              question.questionType === 'true_false' ||
-              (question.questionType === 'error_spotting' && question.options.length > 0)) && (
-              <div className="space-y-2.5">
-                {question.options.map((opt) => {
-                  const chosen = selectedOptionKey === opt.optionKey;
-                  return (
-                    <button
-                      key={opt.optionKey}
-                      type="button"
-                      onClick={() => setSelectedOptionKey(opt.optionKey)}
-                      className={`w-full text-right p-4 rounded-xl border transition-all flex items-center gap-3.5 ${
-                        chosen
-                          ? 'border-[#0F5C5C] bg-teal-50/60 text-slate-900'
-                          : 'border-slate-200 bg-white hover:border-slate-300 text-slate-800'
-                      }`}
-                    >
-                      <span
-                        className={`w-8 h-8 rounded-lg border text-xs font-bold flex items-center justify-center shrink-0 ${
-                          chosen
-                            ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
-                            : 'bg-[#F7F9FA] border-slate-200 text-slate-600'
+                  {/* Reading Comfort Font-Size Controls */}
+                  <div
+                    className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg shrink-0"
+                    role="group"
+                    aria-label="حجم خط النص القرائي"
+                  >
+                    {(
+                      [
+                        ['normal', 'أ-'],
+                        ['large', 'أ'],
+                        ['xlarge', 'أ+'],
+                      ] as const
+                    ).map(([sizeKey, label]) => (
+                      <button
+                        key={sizeKey}
+                        type="button"
+                        onClick={() => setPassageFontSize(sizeKey)}
+                        className={`px-2 py-1 text-xs font-bold rounded-md transition-colors ${
+                          passageFontSize === sizeKey
+                            ? 'bg-white text-[#0F5C5C] shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        {opt.optionKey}
-                      </span>
-                      <span className="text-base leading-relaxed font-medium">{opt.optionText}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {(question.questionType === 'fill_blank' ||
-              (question.questionType === 'error_spotting' && question.options.length === 0)) && (
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold text-slate-600">
-                  {question.questionType === 'error_spotting'
-                    ? 'اكتب التصويب الصحيح بدقة:'
-                    : 'اكتب الإجابة الصحيحة في الفراغ:'}
-                </label>
-                <input
-                  type="text"
-                  value={textAnswer}
-                  onChange={(e) => setTextAnswer(e.target.value)}
-                  onPaste={(e) => e.preventDefault()}
-                  placeholder="أدخل إجابتك هنا..."
-                  className="w-full px-4 py-3.5 text-base bg-[#F7F9FA] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0F5C5C] focus:bg-white"
-                  autoComplete="off"
-                />
-              </div>
-            )}
-
-            {question.questionType === 'classification' && question.classificationMeta && (
-              <div className="space-y-3">
-                <div className="text-xs font-semibold text-slate-600">
-                  صنّف كل عنصر إلى الفئة الصحيحة:
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                {question.classificationMeta.items.map((item) => (
-                  <div
-                    key={item.key}
-                    className="p-3.5 rounded-xl border border-slate-200 bg-[#F7F9FA] flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <span className="font-semibold text-slate-900 text-sm">{item.text}</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {question.classificationMeta!.categories.map((cat) => {
-                        const selected = classificationMap[item.key] === cat.key;
-                        return (
-                          <button
-                            key={cat.key}
-                            type="button"
-                            onClick={() =>
-                              setClassificationMap((prev) => ({ ...prev, [item.key]: cat.key }))
-                            }
-                            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
-                              selected
-                                ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
-                                : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                            }`}
-                          >
-                            {cat.label}
-                          </button>
-                        );
-                      })}
+
+                <h2 className="text-xl font-bold text-slate-900 leading-snug">
+                  {question.passage.titleAr}
+                </h2>
+
+                <div
+                  className={`text-slate-800 whitespace-pre-line font-normal ${
+                    passageFontSize === 'xlarge'
+                      ? 'text-xl leading-[2.4]'
+                      : passageFontSize === 'large'
+                        ? 'text-lg leading-[2.25]'
+                        : 'text-base leading-[2.05]'
+                  }`}
+                >
+                  {question.passage.passageTextAr}
+                </div>
+              </aside>
+            )}
+
+            {/* Active Question Card */}
+            <div
+              className={`${
+                question.passage ? 'lg:col-span-6' : ''
+              } bg-white border border-slate-200 rounded-2xl w-full p-6 md:p-8 space-y-6`}
+            >
+              <div className="space-y-2 border-b border-slate-100 pb-3">
+                <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+                  <span>{question.domainLabelAr}</span>
+                  <span className="tabular-nums font-semibold text-[#0F5C5C]">
+                    سؤال {question.itemOrder} / {question.totalQuestions}
+                  </span>
+                </div>
+
+                {question.passage && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="text-xs text-slate-600">
+                      <span className="font-bold text-[#0F5C5C] tabular-nums">
+                        سؤال {question.passage.bundleIndex} من {question.passage.bundleTotal} على هذا
+                        النص
+                      </span>
+                      <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{question.passage.cognitiveLevelLabelAr}</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {Array.from({ length: question.passage.bundleTotal }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 w-6 rounded-full ${
+                            idx < question.passage!.bundleIndex ? 'bg-[#0F5C5C]' : 'bg-slate-200'
+                          }`}
+                        />
+                      ))}
                     </div>
                   </div>
-                ))}
+                )}
               </div>
-            )}
 
-            {actionError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
-                {actionError}
+              {question.audio?.enabled && (
+                <MasarQuestionAudioBar
+                  organizationId={organizationId}
+                  attemptId={attempt.id}
+                  attemptItemId={question.attemptItemId}
+                  audio={question.audio}
+                  forceStop={isBlurred || submittingAnswer || attempt.status !== 'in_progress'}
+                  onAudioUpdated={(nextAudio) =>
+                    setQuestion((prev) =>
+                      prev && prev.attemptItemId === question.attemptItemId
+                        ? { ...prev, audio: nextAudio }
+                        : prev
+                    )
+                  }
+                />
+              )}
+
+              <div className="text-lg md:text-xl font-bold text-slate-900 leading-relaxed whitespace-pre-line">
+                {question.questionText}
               </div>
-            )}
 
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-4">
-              <span className="text-xs text-slate-500">
-                تُغلق الإجابة نهائيًا بعد التأكيد ولا يمكن العودة للسؤال السابق.
-              </span>
-              <button
-                type="button"
-                disabled={!canSubmitCurrentQuestion || submittingAnswer}
-                onClick={() => void handleSubmitAnswer()}
-                className="px-6 py-3 bg-[#0F5C5C] hover:bg-[#0B4747] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm rounded-xl transition-colors"
-              >
-                {submittingAnswer
-                  ? 'جاري الحفظ والتكيّف...'
-                  : question.itemOrder >= question.totalQuestions
-                    ? 'تأكيد الإجابة وإنهاء الاختبار'
-                    : 'تأكيد الإجابة والانتقال'}
-              </button>
+              {/* Interactive Question Inputs by Type */}
+              {(question.questionType === 'mcq' ||
+                question.questionType === 'true_false' ||
+                (question.questionType === 'error_spotting' && question.options.length > 0)) && (
+                <div className="space-y-2.5">
+                  {question.options.map((opt) => {
+                    const chosen = selectedOptionKey === opt.optionKey;
+                    return (
+                      <button
+                        key={opt.optionKey}
+                        type="button"
+                        onClick={() => setSelectedOptionKey(opt.optionKey)}
+                        className={`w-full text-right p-4 rounded-xl border transition-all flex items-center gap-3.5 ${
+                          chosen
+                            ? 'border-[#0F5C5C] bg-teal-50/60 text-slate-900'
+                            : 'border-slate-200 bg-white hover:border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <span
+                          className={`w-8 h-8 rounded-lg border text-xs font-bold flex items-center justify-center shrink-0 ${
+                            chosen
+                              ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                              : 'bg-[#F7F9FA] border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {opt.optionKey}
+                        </span>
+                        <span className="text-base leading-relaxed font-medium">
+                          {opt.optionText}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(question.questionType === 'fill_blank' ||
+                (question.questionType === 'error_spotting' && question.options.length === 0)) && (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-600">
+                    {question.questionType === 'error_spotting'
+                      ? 'اكتب التصويب الصحيح بدقة:'
+                      : 'اكتب الإجابة الصحيحة في الفراغ:'}
+                  </label>
+                  <input
+                    type="text"
+                    value={textAnswer}
+                    onChange={(e) => setTextAnswer(e.target.value)}
+                    onPaste={(e) => e.preventDefault()}
+                    placeholder="أدخل إجابتك هنا..."
+                    className="w-full px-4 py-3.5 text-base bg-[#F7F9FA] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0F5C5C] focus:bg-white"
+                    autoComplete="off"
+                  />
+                </div>
+              )}
+
+              {question.questionType === 'classification' && question.classificationMeta && (
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold text-slate-600">
+                    صنّف كل عنصر إلى الفئة الصحيحة:
+                  </div>
+                  {question.classificationMeta.items.map((item) => (
+                    <div
+                      key={item.key}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-[#F7F9FA] flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <span className="font-semibold text-slate-900 text-sm">{item.text}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {question.classificationMeta!.categories.map((cat) => {
+                          const selected = classificationMap[item.key] === cat.key;
+                          return (
+                            <button
+                              key={cat.key}
+                              type="button"
+                              onClick={() =>
+                                setClassificationMap((prev) => ({ ...prev, [item.key]: cat.key }))
+                              }
+                              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
+                                selected
+                                  ? 'bg-[#0F5C5C] border-[#0F5C5C] text-white'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                              }`}
+                            >
+                              {cat.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {actionError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-medium">
+                  {actionError}
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-4">
+                <span className="text-xs text-slate-500">
+                  تُغلق الإجابة نهائيًا بعد التأكيد ولا يمكن العودة للسؤال السابق.
+                </span>
+                <button
+                  type="button"
+                  disabled={!canSubmitCurrentQuestion || submittingAnswer}
+                  onClick={() => void handleSubmitAnswer()}
+                  className="px-6 py-3 bg-[#0F5C5C] hover:bg-[#0B4747] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm rounded-xl transition-colors"
+                >
+                  {submittingAnswer
+                    ? 'جاري الحفظ والتكيّف...'
+                    : question.itemOrder >= question.totalQuestions
+                      ? 'تأكيد الإجابة وإنهاء الاختبار'
+                      : 'تأكيد الإجابة والانتقال'}
+                </button>
+              </div>
             </div>
           </div>
         )}

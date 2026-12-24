@@ -27,6 +27,7 @@ import { useAuth } from '../../context/AuthContext.tsx';
 import { ROLE_METADATA, type UserRole } from '../../shared/rbac.ts';
 import { AdminSecuritySettingsModal } from '../auth/AdminSecuritySettingsModal.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallButton.tsx';
+import { NotificationBellMenu } from './NotificationBellMenu.tsx';
 import type { NavSection } from '../views/OverviewView.tsx';
 
 interface AppShellProps {
@@ -437,6 +438,13 @@ export function AppShell({
 
             {/* PWA Install Action (only visible when installable or on iOS outside standalone) */}
             <PWAInstallButton />
+
+            {/* Closed-Loop Role-Aware Notification Bell */}
+            <NotificationBellMenu
+              organizationId={activeOrgId}
+              activeRole={activeRole}
+              onNavigate={onSelectSection}
+            />
 
             {/* Zone 3: Help Menu (Replay Interactive Onboarding + Role Guide Preview for Super Admin) */}
             <div className="relative" data-tour-id="help-menu">

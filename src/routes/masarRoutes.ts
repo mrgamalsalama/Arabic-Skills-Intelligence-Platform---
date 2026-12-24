@@ -21,10 +21,12 @@ import { createRateLimiter } from '../middleware/rateLimit.ts';
 import {
   applyProctorDecisionOnAttempt,
   completeMasarPreflightAndStart,
+  consumeMasarItemAudioPlay,
   createMasarProctorSession,
   getLiveMasarSessionRadar,
   getMasarOrgConfig,
   getMasarRetestGovernanceOverview,
+  getMasarSnapshotRetentionSummary,
   getOrganizationMasarAnalytics,
   getStudentMasarHistory,
   invalidateMasarAttemptAndAuthorizeRetest,
@@ -34,6 +36,7 @@ import {
   listMasarWindows,
   listOpenMasarSessionsForStudent,
   listSnapshotsForAttempt,
+  purgeExpiredMasarSnapshots,
   recordMasarHeartbeat,
   recordMasarIntegrityEvent,
   requestMasarAttemptRetest,
@@ -44,6 +47,7 @@ import {
   updateSchoolMasarConfig,
   upsertMasarWindow,
 } from '../repositories/masarRepository.ts';
+import { masarLiveBus } from '../lib/masarLiveBus.ts';
 import {
   getCrossSchoolMasarBenchmarks,
   getMasarCalibrationOverview,
@@ -58,13 +62,23 @@ import {
   getMasarStudentGoalForAttempt,
   upsertMasarStudentGoal,
 } from '../repositories/masarStageBRepository.ts';
+import {
+  cloneMasarReadingPassageToSchool,
+  createMasarReadingPassage,
+  deleteMasarReadingPassage,
+  listMasarReadingPassages,
+  updateMasarReadingPassage,
+} from '../repositories/masarPassagesRepository.ts';
 import type {
   MasarCalibrationStatus,
   MasarDomainCode,
   MasarIntegrityEventType,
   MasarInvalidationCategory,
+  MasarPassageCognitiveLevel,
+  MasarPassageFrameworkTag,
   MasarPrescriptionTier,
   MasarSessionStatus,
+  MasarStageKey,
   MasarTerm,
   MasarTestMode,
   MasarWindowStatus,
@@ -74,8 +88,16 @@ import type { UserRole } from '../shared/rbac.ts';
 const masarSuperAdminRouter = Router();
 const masarOrgRouter = Router({ mergeParams: true });
 
-const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 50 });
-const passcodeJoinLimiter = createRateLimiter({ windowMs: 5 * 60_000, maxRequests: 15 });
+const mutationLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 80,
+  maxRequestsPerIp: 3_000,
+});
+const passcodeJoinLimiter = createRateLimiter({
+  windowMs: 5 * 60_000,
+  maxRequests: 15,
+  maxRequestsPerIp: 500,
+});
 
 function isSchoolGovernanceRole(role: UserRole): boolean {
   return (
@@ -189,6 +211,8 @@ function sendKnownMasarError(res: Parameters<Parameters<typeof masarOrgRouter.ge
     ['NOT_FOUND:', 404],
     ['ALREADY_INVALIDATED:', 409],
     ['ATTEMPT_INVALIDATED:', 409],
+    ['AUDIO_LIMIT_REACHED:', 409],
+    ['AUDIO_NOT_ALLOWED:', 403],
     ['FORBIDDEN:', 403],
   ];
   for (const [prefix, status] of prefixed) {
@@ -218,6 +242,7 @@ const updateSchoolConfigSchema = z.object({
   requireCamera: z.boolean().optional(),
   snapshotIntervalSec: z.number().int().min(15).max(180).optional(),
   requireFullscreen: z.boolean().optional(),
+  snapshotRetentionDays: z.number().int().min(7).max(365).optional(),
 });
 
 const upsertWindowSchema = z.object({
@@ -535,6 +560,52 @@ masarOrgRouter.patch(
   }
 );
 
+masarOrgRouter.get(
+  '/snapshots/retention',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'عرض سياسة الاحتفاظ بلقطات الكاميرا مخصص لإدارة المدرسة والمشرف الأكاديمي.',
+      });
+    }
+    try {
+      const summary = await getMasarSnapshotRetentionSummary(req.tenant!.organizationId);
+      return res.json({ summary });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/snapshots/purge-expired',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    if (role !== 'platform_super_admin' && role !== 'organization_admin') {
+      return res.status(403).json({
+        error: 'تنظيف وحذف لقطات التحقق المنتهية الصلاحية مخصص لمدير المدرسة أو مدير المنصة فقط.',
+      });
+    }
+    try {
+      const result = await purgeExpiredMasarSnapshots({
+        organizationId: req.tenant!.organizationId,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json(result);
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
 masarOrgRouter.get('/windows', requireAuth, requireTenantAccess, async (req: AuthRequest, res) => {
   try {
     const windows = await listMasarWindows(req.tenant!.organizationId);
@@ -790,6 +861,78 @@ masarOrgRouter.get(
   }
 );
 
+// Real-time Server-Sent Events (SSE) push stream for Masar Live Radar
+masarOrgRouter.get(
+  '/sessions/:sessionId/stream',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const sessionId = Number(req.params.sessionId);
+    if (!Number.isInteger(sessionId) || sessionId <= 0) {
+      return res.status(400).json({ error: 'معرّف الجلسة غير صالح.' });
+    }
+
+    const role = req.tenant!.role;
+    if (!isProctorRole(role)) {
+      return res.status(403).json({ error: 'البث اللحظي لرادار المراقبة متاح للمعلمين وإدارة المدرسة فقط.' });
+    }
+
+    try {
+      const owns = await verifyTeacherOwnsSessionOrAdmin({
+        organizationId: req.tenant!.organizationId,
+        sessionId,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+      });
+      if (!owns) {
+        return res.status(403).json({ error: 'لا تملك صلاحية مراقبة هذه الجلسة.' });
+      }
+
+      const organizationId = req.tenant!.organizationId;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const sendEvent = (payload: Record<string, unknown>) => {
+        if (res.writableEnded) return;
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      sendEvent({
+        sessionId,
+        organizationId,
+        type: 'connected',
+        attemptId: null,
+        studentUserId: null,
+        timestamp: new Date().toISOString(),
+      });
+
+      const unsubscribe = masarLiveBus.subscribe(sessionId, (event) => {
+        if (event.organizationId !== organizationId) return;
+        sendEvent(event as unknown as Record<string, unknown>);
+      });
+
+      const heartbeatTimer = setInterval(() => {
+        if (res.writableEnded) return;
+        res.write(': ping\n\n');
+      }, 25_000);
+
+      req.on('close', () => {
+        clearInterval(heartbeatTimer);
+        unsubscribe();
+        if (!res.writableEnded) {
+          res.end();
+        }
+      });
+      return;
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
 masarOrgRouter.get(
   '/attempts/:attemptId/snapshots',
   requireAuth,
@@ -912,8 +1055,8 @@ masarOrgRouter.get(
 
 masarOrgRouter.post(
   '/sessions/:sessionId/join',
-  passcodeJoinLimiter,
   requireAuth,
+  passcodeJoinLimiter,
   requireTenantAccess,
   async (req: AuthRequest, res) => {
     const sessionId = Number(req.params.sessionId);
@@ -1002,6 +1145,38 @@ masarOrgRouter.post(
         attemptItemId: parsed.data.attemptItemId,
         submittedAnswer: parsed.data.submittedAnswer,
         responseTimeMs: parsed.data.responseTimeMs,
+      });
+      return res.json(result);
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+// Stage C: Server-Enforced Audio Play Counter (max 2 plays per eligible question)
+masarOrgRouter.post(
+  '/attempts/:attemptId/items/:attemptItemId/audio-play',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const attemptId = Number(req.params.attemptId);
+    const attemptItemId = Number(req.params.attemptItemId);
+    if (
+      !Number.isInteger(attemptId) ||
+      attemptId <= 0 ||
+      !Number.isInteger(attemptItemId) ||
+      attemptItemId <= 0
+    ) {
+      return res.status(400).json({ error: 'معرّف المحاولة أو السؤال غير صالح.' });
+    }
+
+    try {
+      const result = await consumeMasarItemAudioPlay({
+        organizationId: req.tenant!.organizationId,
+        attemptId,
+        attemptItemId,
+        studentUserId: req.authUser!.id,
       });
       return res.json(result);
     } catch (error: unknown) {
@@ -1492,4 +1667,252 @@ masarOrgRouter.put(
   }
 );
 
+// ============================================================================
+// Stage D: Extended Reading Passages Library & Admin Editor (PIRLS / PISA)
+// ============================================================================
+
+const passageQuestionWriteSchema = z
+  .object({
+    questionId: z.number().int().positive().optional(),
+    cognitiveLevel: z.enum(['literal', 'inferential', 'vocabulary_context', 'critical_eval']),
+    calibratedScale: z.number().int().min(140).max(260),
+    questionText: z
+      .string()
+      .trim()
+      .min(5, 'يجب كتابة نص السؤال (5 أحرف على الأقل).')
+      .max(500, 'نص السؤال طويل جدًا.'),
+    options: z
+      .array(
+        z.object({
+          optionKey: z.enum(['A', 'B', 'C', 'D']),
+          optionText: z.string().trim().min(1, 'لا يمكن ترك نص الخيار فارغًا.').max(250),
+        })
+      )
+      .min(3, 'يجب توفير 3 خيارات على الأقل لكل سؤال.')
+      .max(4, 'الحد الأقصى 4 خيارات لكل سؤال.'),
+    correctOptionKey: z.enum(['A', 'B', 'C', 'D']),
+    explanationAr: z.string().trim().max(400).optional(),
+  })
+  .refine((q) => q.options.some((o) => o.optionKey === q.correctOptionKey), {
+    message: 'يجب أن يطابق مفتاح الإجابة الصحيحة أحد الخيارات المتاحة.',
+  });
+
+const passageWriteSchema = z.object({
+  titleAr: z.string().trim().min(3, 'يرجى إدخال عنوان واضح للنص.').max(160),
+  gradeBand: z.enum(['1-3', '4-6', '7-9', '10-12']),
+  frameworkTag: z.enum(['PIRLS', 'PISA', 'NAFS']).default('PIRLS'),
+  genreAr: z.string().trim().min(2, 'يرجى تحديد نوع النص.').max(60).default('نص قرائي'),
+  passageTextAr: z
+    .string()
+    .trim()
+    .min(25, 'نص الفهم القرائي قصير جدًا (25 حرفًا على الأقل).')
+    .max(4500, 'نص الفهم القرائي يتجاوز الحد الأقصى المسموح.'),
+  calibratedScale: z.number().int().min(140).max(260),
+  isPublished: z.boolean().default(true),
+  isGlobalLibrary: z.boolean().optional(),
+  questions: z
+    .array(passageQuestionWriteSchema)
+    .min(2, 'تتطلب حزمة الفهم القرائي سؤالين على الأقل.')
+    .max(5, 'الحد الأقصى 5 أسئلة لكل نص قرائي.'),
+});
+
+masarOrgRouter.get(
+  '/passages',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'إدارة مكتبة نصوص الفهم القرائي مخصصة لإدارة المدرسة والمشرف الأكاديمي فقط.',
+      });
+    }
+
+    const rawBand = String(req.query.gradeBand ?? 'all');
+    const gradeBand: MasarStageKey | 'all' =
+      rawBand === '1-3' || rawBand === '4-6' || rawBand === '7-9' || rawBand === '10-12'
+        ? rawBand
+        : 'all';
+
+    const rawFramework = String(req.query.frameworkTag ?? 'all');
+    const frameworkTag: MasarPassageFrameworkTag | 'all' =
+      rawFramework === 'PIRLS' || rawFramework === 'PISA' || rawFramework === 'NAFS'
+        ? rawFramework
+        : 'all';
+
+    try {
+      const passages = await listMasarReadingPassages({
+        organizationId: req.tenant!.organizationId,
+        actorRole: req.tenant!.role,
+        gradeBand,
+        frameworkTag,
+      });
+      return res.json({
+        passages,
+        canCreateGlobal: req.tenant!.role === 'platform_super_admin',
+      });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/passages',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'إضافة نصوص الفهم القرائي مخصصة لإدارة المدرسة والمشرف الأكاديمي فقط.',
+      });
+    }
+
+    const parsed = passageWriteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات نص الفهم القرائي غير صالحة.',
+      });
+    }
+
+    try {
+      const passage = await createMasarReadingPassage({
+        organizationId: req.tenant!.organizationId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+        input: {
+          ...parsed.data,
+          gradeBand: parsed.data.gradeBand as MasarStageKey,
+          frameworkTag: parsed.data.frameworkTag as MasarPassageFrameworkTag,
+          questions: parsed.data.questions.map((q) => ({
+            ...q,
+            cognitiveLevel: q.cognitiveLevel as MasarPassageCognitiveLevel,
+          })),
+        },
+      });
+      return res.status(201).json({ passage });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.patch(
+  '/passages/:passageId',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'تعديل نصوص الفهم القرائي مخصص لإدارة المدرسة والمشرف الأكاديمي فقط.',
+      });
+    }
+
+    const passageId = Number(req.params.passageId);
+    if (!Number.isInteger(passageId) || passageId <= 0) {
+      return res.status(400).json({ error: 'معرّف النص القرائي غير صالح.' });
+    }
+
+    const parsed = passageWriteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات تعديل النص القرائي غير صالحة.',
+      });
+    }
+
+    try {
+      const passage = await updateMasarReadingPassage({
+        organizationId: req.tenant!.organizationId,
+        passageId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+        input: {
+          ...parsed.data,
+          gradeBand: parsed.data.gradeBand as MasarStageKey,
+          frameworkTag: parsed.data.frameworkTag as MasarPassageFrameworkTag,
+          questions: parsed.data.questions.map((q) => ({
+            ...q,
+            cognitiveLevel: q.cognitiveLevel as MasarPassageCognitiveLevel,
+          })),
+        },
+      });
+      return res.json({ passage });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/passages/:passageId/clone',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'نسخ النصوص القرائية وتخصيصها مخصص لإدارة المدرسة والمشرف الأكاديمي فقط.',
+      });
+    }
+
+    const passageId = Number(req.params.passageId);
+    if (!Number.isInteger(passageId) || passageId <= 0) {
+      return res.status(400).json({ error: 'معرّف النص المصدر غير صالح.' });
+    }
+
+    try {
+      const passage = await cloneMasarReadingPassageToSchool({
+        organizationId: req.tenant!.organizationId,
+        sourcePassageId: passageId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ passage });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.delete(
+  '/passages/:passageId',
+  mutationLimiter,
+  requireAuth,
+  requireAdminElevationIfSuperAdmin,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    if (!isSchoolGovernanceRole(req.tenant!.role)) {
+      return res.status(403).json({
+        error: 'حذف أو أرشفة نصوص الفهم القرائي مخصص لإدارة المدرسة والمشرف الأكاديمي فقط.',
+      });
+    }
+
+    const passageId = Number(req.params.passageId);
+    if (!Number.isInteger(passageId) || passageId <= 0) {
+      return res.status(400).json({ error: 'معرّف النص القرائي غير صالح.' });
+    }
+
+    try {
+      const result = await deleteMasarReadingPassage({
+        organizationId: req.tenant!.organizationId,
+        passageId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json(result);
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
 export { masarSuperAdminRouter, masarOrgRouter };
+

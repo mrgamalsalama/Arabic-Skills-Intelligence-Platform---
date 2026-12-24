@@ -198,19 +198,24 @@ growthAndExamsRouter.get(
   }
 );
 
-const generateExamSchema = z.object({
-  title: z.string().trim().min(3, 'عنوان الاختبار مطلوب (٣ أحرف على الأقل).').max(140),
-  gradeLabel: z.string().trim().min(1).max(60).default('عام'),
-  classroomId: z.number().int().positive().nullable().optional(),
-  unitCodes: z.array(z.string().trim().min(3).max(40)).min(1, 'اختر وحدة واحدة على الأقل.').max(12),
-  totalQuestions: z.number().int().min(5).max(30).default(15),
-  marksPerQuestion: z.number().int().min(1).max(5).default(1),
-  cognitiveDistribution: z.object({
-    recallComprehensionPct: z.number().int().min(0).max(100),
-    applicationPct: z.number().int().min(0).max(100),
-    analysisPct: z.number().int().min(0).max(100),
-  }),
-});
+const generateExamSchema = z
+  .object({
+    title: z.string().trim().min(3, 'عنوان الاختبار مطلوب (٣ أحرف على الأقل).').max(140),
+    gradeLabel: z.string().trim().min(1).max(60).default('عام'),
+    classroomId: z.number().int().positive().nullable().optional(),
+    unitCodes: z.array(z.string().trim().min(3).max(40)).max(16).default([]),
+    passageIds: z.array(z.number().int().positive()).max(2).optional().default([]),
+    totalQuestions: z.number().int().min(3).max(30).default(15),
+    marksPerQuestion: z.number().int().min(1).max(5).default(1),
+    cognitiveDistribution: z.object({
+      recallComprehensionPct: z.number().int().min(0).max(100),
+      applicationPct: z.number().int().min(0).max(100),
+      analysisPct: z.number().int().min(0).max(100),
+    }),
+  })
+  .refine((data) => data.unitCodes.length > 0 || (data.passageIds?.length ?? 0) > 0, {
+    message: 'اختر وحدة واحدة أو نص قراءة ممتد واحد على الأقل.',
+  });
 
 growthAndExamsRouter.post(
   '/exams/blueprints/generate',
@@ -242,6 +247,7 @@ growthAndExamsRouter.post(
         title: parsed.data.title,
         gradeLabel: parsed.data.gradeLabel,
         unitCodes: parsed.data.unitCodes,
+        passageIds: parsed.data.passageIds,
         totalQuestions: parsed.data.totalQuestions,
         marksPerQuestion: parsed.data.marksPerQuestion,
         cognitiveDistribution: parsed.data.cognitiveDistribution,

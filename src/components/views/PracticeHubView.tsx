@@ -12,6 +12,7 @@ import {
   GitFork,
   Headphones,
   Layers,
+  Mic,
   Play,
   ShieldCheck,
   Sparkles,
@@ -45,6 +46,7 @@ import { AdaptiveDiagnosticPanel } from '../labs/AdaptiveDiagnosticPanel.tsx';
 import { ArabicWritingStudio } from '../labs/ArabicWritingStudio.tsx';
 import { InteractiveReadingLab } from '../labs/InteractiveReadingLab.tsx';
 import { ArabicMorphologyLab } from '../labs/ArabicMorphologyLab.tsx';
+import { OralReadingFluencyLab } from '../labs/OralReadingFluencyLab.tsx';
 
 type PracticeMainTab = 'units' | 'sentence_lab' | 'review_diag' | 'achievements';
 
@@ -59,7 +61,12 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   const [suiteOverview, setSuiteOverview] = useState<MasterySuiteOverviewDto | null>(null);
   const [activeTab, setActiveTab] = useState<PracticeMainTab>('units');
   const [arabicLabSubTab, setArabicLabSubTab] = useState<
-    'audio_dictation' | 'writing_studio' | 'reading_lab' | 'morphology_lab' | 'sentence'
+    | 'audio_dictation'
+    | 'writing_studio'
+    | 'reading_lab'
+    | 'oral_fluency'
+    | 'morphology_lab'
+    | 'sentence'
   >('audio_dictation');
   const [reviewSubTab, setReviewSubTab] = useState<
     'adaptive_diag' | 'spaced_rep' | 'diagnostic'
@@ -353,6 +360,18 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
               </button>
               <button
                 type="button"
+                onClick={() => setArabicLabSubTab('oral_fluency')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  arabicLabSubTab === 'oral_fluency'
+                    ? 'bg-[#0F5C5C] text-white'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>الطلاقة القرائية الشفوية (WCPM)</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setArabicLabSubTab('morphology_lab')}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                   arabicLabSubTab === 'morphology_lab'
@@ -399,6 +418,8 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 void handleStartSession(skillId, sessionType);
               }}
             />
+          ) : arabicLabSubTab === 'oral_fluency' ? (
+            <OralReadingFluencyLab organizationId={activeOrgId} />
           ) : arabicLabSubTab === 'morphology_lab' ? (
             <ArabicMorphologyLab
               organizationId={activeOrgId}

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
@@ -25,6 +25,7 @@ import {
 import { evaluateStudentResponse } from '../shared/grading.ts';
 import type { QuestionType } from '../shared/questions.ts';
 import {
+  MASAR_AUDIO_MAX_PLAYS,
   MASAR_DOMAIN_META,
   MASAR_INTEGRITY_EVENT_LABELS,
   MASAR_INVALIDATION_CATEGORY_LABELS,
@@ -32,11 +33,13 @@ import {
   MASAR_RAPID_GUESS_THRESHOLD_MS,
   MASAR_TERM_LABELS,
   MASAR_TEST_MODE_META,
+  buildMasarQuestionAudioMeta,
   calibrateQuestionMasarScale,
   classifyMasarAchievementBand,
   computeMasarPercentile,
   getGradeNorm,
   getMasarGradeEnvelope,
+  isMasarQuestionAudioEligible,
   mapSubjectToMasarDomain,
   orderMasarDomainsByBlueprintDeficit,
   scoreMasarCandidateFit,
@@ -52,11 +55,13 @@ import {
   type MasarLiveStudentRadarDto,
   type MasarOrgConfigDto,
   type MasarProctorSessionDto,
+  type MasarQuestionAudioMetaDto,
   type MasarRetestGovernanceItemDto,
   type MasarRetestGovernanceOverviewDto,
   type MasarServedQuestionDto,
   type MasarSessionStatus,
   type MasarSnapshotDto,
+  type MasarSnapshotRetentionSummaryDto,
   type MasarStudentJoinResponseDto,
   type MasarSuperAdminOrgRowDto,
   type MasarTerm,
@@ -64,6 +69,12 @@ import {
   type MasarWindowDto,
   type MasarWindowStatus,
 } from '../shared/masar.ts';
+import { emitMasarLiveSessionEvent } from '../lib/masarLiveBus.ts';
+import {
+  getPassageBoundQuestionIdSet,
+  hydratePassageContextForAttemptItem,
+  selectNextMasarPassageItemForAttempt,
+} from './masarPassagesRepository.ts';
 
 // ============================================================================
 // Secure Passcode Helpers (scrypt + timing-safe compare)
@@ -161,6 +172,8 @@ export async function getMasarOrgConfig(organizationId: number): Promise<MasarOr
     requireCamera: cfg.requireCamera,
     snapshotIntervalSec: cfg.snapshotIntervalSec,
     requireFullscreen: cfg.requireFullscreen,
+    snapshotRetentionDays: cfg.snapshotRetentionDays,
+    lastSnapshotPurgeAt: cfg.lastSnapshotPurgeAt ? cfg.lastSnapshotPurgeAt.toISOString() : null,
     platformUpdatedAt: cfg.platformUpdatedAt ? cfg.platformUpdatedAt.toISOString() : null,
     schoolUpdatedAt: cfg.schoolUpdatedAt ? cfg.schoolUpdatedAt.toISOString() : null,
   };
@@ -231,6 +244,8 @@ export async function listAllMasarOrgConfigsForSuperAdmin(): Promise<MasarSuperA
       requireCamera: cfg?.requireCamera ?? true,
       snapshotIntervalSec: cfg?.snapshotIntervalSec ?? 45,
       requireFullscreen: cfg?.requireFullscreen ?? true,
+      snapshotRetentionDays: cfg?.snapshotRetentionDays ?? 90,
+      lastSnapshotPurgeAt: cfg?.lastSnapshotPurgeAt ? cfg.lastSnapshotPurgeAt.toISOString() : null,
       platformUpdatedAt: cfg?.platformUpdatedAt ? cfg.platformUpdatedAt.toISOString() : null,
       schoolUpdatedAt: cfg?.schoolUpdatedAt ? cfg.schoolUpdatedAt.toISOString() : null,
       activeWindowsCount: winMap.get(org.id) ?? 0,
@@ -284,6 +299,7 @@ export async function updateSchoolMasarConfig(params: {
   requireCamera?: boolean;
   snapshotIntervalSec?: number;
   requireFullscreen?: boolean;
+  snapshotRetentionDays?: number;
   actorUserId: number;
   actorRole: string;
   ipAddress?: string | null;
@@ -294,6 +310,11 @@ export async function updateSchoolMasarConfig(params: {
       'PLATFORM_LOCKED:خاصية اختبارات «مسار» غير مفعّلة لهذه المؤسسة من قِبل مدير المنصة العام بعد.'
     );
   }
+
+  const nextRetentionDays =
+    typeof params.snapshotRetentionDays === 'number'
+      ? Math.max(7, Math.min(365, Math.round(params.snapshotRetentionDays)))
+      : existing.snapshotRetentionDays;
 
   const now = new Date();
   await db
@@ -306,6 +327,7 @@ export async function updateSchoolMasarConfig(params: {
       requireCamera: params.requireCamera ?? existing.requireCamera,
       snapshotIntervalSec: params.snapshotIntervalSec ?? existing.snapshotIntervalSec,
       requireFullscreen: params.requireFullscreen ?? existing.requireFullscreen,
+      snapshotRetentionDays: nextRetentionDays,
       schoolUpdatedByUserId: params.actorUserId,
       schoolUpdatedAt: now,
       updatedAt: now,
@@ -344,6 +366,7 @@ export async function updateSchoolMasarConfig(params: {
       defaultQuestionCount: params.defaultQuestionCount ?? existing.defaultQuestionCount,
       violationWarningLimit: params.violationWarningLimit ?? existing.violationWarningLimit,
       requireCamera: params.requireCamera ?? existing.requireCamera,
+      snapshotRetentionDays: nextRetentionDays,
     },
     ipAddress: params.ipAddress ?? null,
   });
@@ -886,6 +909,22 @@ export async function updateMasarSessionStatus(params: {
     ipAddress: params.ipAddress ?? null,
   });
 
+  emitMasarLiveSessionEvent({
+    sessionId: session.id,
+    organizationId: params.organizationId,
+    type: 'session_status_changed',
+  });
+
+  if (params.status === 'closed') {
+    void purgeExpiredMasarSnapshots({
+      organizationId: params.organizationId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      ipAddress: params.ipAddress ?? null,
+      silentIfZero: true,
+    }).catch(() => {});
+  }
+
   const hydrated = await hydrateSessions([updated], true);
   return hydrated[0];
 }
@@ -1210,6 +1249,14 @@ export async function applyProctorDecisionOnAttempt(params: {
     ipAddress: params.ipAddress ?? null,
   });
 
+  emitMasarLiveSessionEvent({
+    sessionId: attempt.sessionId,
+    organizationId: params.organizationId,
+    type: 'proctor_decision',
+    attemptId: attempt.id,
+    studentUserId: attempt.studentUserId,
+  });
+
   return { attemptId: attempt.id, status: nextStatus };
 }
 
@@ -1318,9 +1365,10 @@ async function buildAttemptSummaryDto(
 
 async function hydrateServedQuestion(
   attemptItem: typeof masarAttemptItems.$inferSelect,
-  totalQuestions: number
+  totalQuestions: number,
+  gradeLevel: number
 ): Promise<MasarServedQuestionDto> {
-  const [[qRow], optRows] = await Promise.all([
+  const [[qRow], optRows, [skillSubjectRow], passageContext] = await Promise.all([
     db.select().from(questions).where(eq(questions.id, attemptItem.questionId)).limit(1),
     db
       .select({
@@ -1331,6 +1379,16 @@ async function hydrateServedQuestion(
       .from(questionOptions)
       .where(eq(questionOptions.questionId, attemptItem.questionId))
       .orderBy(asc(questionOptions.sortOrder)),
+    db
+      .select({ subjectCode: subjects.code })
+      .from(skills)
+      .innerJoin(subjects, eq(subjects.id, skills.subjectId))
+      .where(eq(skills.id, attemptItem.skillId))
+      .limit(1),
+    hydratePassageContextForAttemptItem({
+      passageId: attemptItem.passageId ?? null,
+      questionId: attemptItem.questionId,
+    }),
   ]);
 
   if (!qRow) throw new Error('تعذّر تحميل نص السؤال المختار من بنك الأسئلة.');
@@ -1356,18 +1414,33 @@ async function hydrateServedQuestion(
   }
 
   const domainCode = attemptItem.domainCode as MasarDomainCode;
+  const subjectCode = skillSubjectRow?.subjectCode ?? '';
+  const cleanOptions = optRows.map((o) => ({ optionKey: o.optionKey, optionText: o.optionText }));
+  const audio = buildMasarQuestionAudioMeta({
+    subjectCode,
+    gradeLevel,
+    questionText: qRow.questionText,
+    questionType: qRow.questionType,
+    options: cleanOptions,
+    classificationMeta,
+    playCount: attemptItem.audioPlayCount ?? 0,
+  });
+
   return {
     attemptItemId: attemptItem.id,
     itemOrder: attemptItem.itemOrder,
     totalQuestions,
     domainCode,
     domainLabelAr: MASAR_DOMAIN_META[domainCode]?.labelAr ?? domainCode,
+    subjectCode: subjectCode || undefined,
     questionId: qRow.id,
     questionType: qRow.questionType as MasarServedQuestionDto['questionType'],
     questionText: qRow.questionText,
     // Strictly strip isCorrect & feedbackText so answer keys never reach the client!
-    options: optRows.map((o) => ({ optionKey: o.optionKey, optionText: o.optionText })),
+    options: cleanOptions,
     classificationMeta,
+    audio,
+    passage: passageContext,
   };
 }
 
@@ -1385,7 +1458,7 @@ async function selectOrGetCurrentMasarQuestion(
 
   const pendingItem = existingItems.find((it) => it.answeredAt === null);
   if (pendingItem) {
-    return hydrateServedQuestion(pendingItem, attemptRow.targetQuestionCount);
+    return hydrateServedQuestion(pendingItem, attemptRow.targetQuestionCount, attemptRow.gradeLevel);
   }
 
   if (existingItems.length >= attemptRow.targetQuestionCount) {
@@ -1431,6 +1504,54 @@ async function selectOrGetCurrentMasarQuestion(
   const seenSet = new Set(priorSeenRows.map((r) => r.questionId));
   for (const it of existingItems) seenSet.add(it.questionId);
 
+  // Stage D: PIRLS/PISA Extended Reading Passage Testlet Sequencing
+  // Continues an active multi-question reading passage OR launches a new age-appropriate passage
+  // when Reading is due, keeping every item calibrated on the 140-260 Rasch scale.
+  const gradeNormForTestlet = getGradeNorm(studentGrade, 'fall');
+  const rawThetaForTestlet = attemptRow.currentScaleScore;
+  const targetThetaForTestlet =
+    nextOrder <= 3
+      ? Math.max(
+          gradeNormForTestlet.fallMean - 10,
+          Math.min(gradeNormForTestlet.fallMean + 6, rawThetaForTestlet)
+        )
+      : rawThetaForTestlet;
+
+  const passagePick = await selectNextMasarPassageItemForAttempt({
+    attemptRow,
+    existingItems,
+    seenQuestionIds: seenSet,
+    envelope,
+    targetTheta: targetThetaForTestlet,
+    orderedDomains,
+  });
+
+  if (passagePick) {
+    const [createdPassageItem] = await db
+      .insert(masarAttemptItems)
+      .values({
+        attemptId: attemptRow.id,
+        questionId: passagePick.questionId,
+        skillId: passagePick.skillId,
+        domainCode: passagePick.domainCode,
+        itemOrder: nextOrder,
+        calibratedScale: passagePick.calibratedScale,
+        thetaBefore: rawThetaForTestlet,
+        passageId: passagePick.passageId,
+        passageItemOrder: passagePick.passageItemOrder,
+      })
+      .returning();
+
+    return hydrateServedQuestion(
+      createdPassageItem,
+      attemptRow.targetQuestionCount,
+      attemptRow.gradeLevel
+    );
+  }
+
+  // Exclude passage-bound questions from standalone CAT selection so they never appear without their passage
+  const passageBoundQuestionIds = await getPassageBoundQuestionIdSet();
+
   const filterAllowedSubjectCodes = (codes: string[]) =>
     codes.filter((code) => !excludedSubjects.has(code));
 
@@ -1467,7 +1588,7 @@ async function selectOrGetCurrentMasarQuestion(
           gte(skills.maxGrade, opts.minSkillMaxGrade)
         )
       );
-    return rows.filter((c) => !seenSet.has(c.id));
+    return rows.filter((c) => !seenSet.has(c.id) && !passageBoundQuestionIds.has(c.id));
   };
 
   const allModeAllowedSubjects = filterAllowedSubjectCodes(
@@ -1602,7 +1723,7 @@ async function selectOrGetCurrentMasarQuestion(
     })
     .returning();
 
-  return hydrateServedQuestion(createdItem, attemptRow.targetQuestionCount);
+  return hydrateServedQuestion(createdItem, attemptRow.targetQuestionCount, attemptRow.gradeLevel);
 }
 
 export async function joinMasarSessionWithPasscode(params: {
@@ -1718,6 +1839,14 @@ export async function joinMasarSessionWithPasscode(params: {
     attemptRow = created;
   }
 
+  emitMasarLiveSessionEvent({
+    sessionId: session.id,
+    organizationId: params.organizationId,
+    type: 'student_joined',
+    attemptId: attemptRow.id,
+    studentUserId: params.studentUserId,
+  });
+
   const currentQuestion =
     attemptRow.status === 'in_progress'
       ? await selectOrGetCurrentMasarQuestion(attemptRow)
@@ -1805,6 +1934,14 @@ export async function completeMasarPreflightAndStart(params: {
       isDarkFrame: brightness < 18,
     });
   }
+
+  emitMasarLiveSessionEvent({
+    sessionId: attempt.sessionId,
+    organizationId: params.organizationId,
+    type: 'preflight_completed',
+    attemptId: attempt.id,
+    studentUserId: params.studentUserId,
+  });
 
   const currentQuestion =
     updated.status === 'in_progress' ? await selectOrGetCurrentMasarQuestion(updated) : null;
@@ -2073,6 +2210,14 @@ export async function submitMasarAnswer(params: {
     .where(eq(masarAttempts.id, attempt.id))
     .returning();
 
+  emitMasarLiveSessionEvent({
+    sessionId: attempt.sessionId,
+    organizationId: params.organizationId,
+    type: 'answer_submitted',
+    attemptId: attempt.id,
+    studentUserId: params.studentUserId,
+  });
+
   const nextQuestion = isCompleted
     ? null
     : await selectOrGetCurrentMasarQuestion(updatedAttempt);
@@ -2083,6 +2228,147 @@ export async function submitMasarAnswer(params: {
     attempt: summary,
     nextQuestion,
   };
+}
+
+/**
+ * Stage C: Server-Enforced Audio Play Counter (Listening LC & Early Grades 1-3).
+ * Atomically increments `audio_play_count` ONLY when < MASAR_AUDIO_MAX_PLAYS (2),
+ * ensuring page reloads or concurrent requests can never bypass the 2-listen cap.
+ */
+export async function consumeMasarItemAudioPlay(params: {
+  organizationId: number;
+  attemptId: number;
+  attemptItemId: number;
+  studentUserId: number;
+}): Promise<{ audio: MasarQuestionAudioMetaDto }> {
+  const [attempt] = await db
+    .select()
+    .from(masarAttempts)
+    .where(
+      and(
+        eq(masarAttempts.id, params.attemptId),
+        eq(masarAttempts.organizationId, params.organizationId),
+        eq(masarAttempts.studentUserId, params.studentUserId)
+      )
+    )
+    .limit(1);
+
+  if (!attempt) {
+    throw new Error('NOT_FOUND:المحاولة غير موجودة أو لا تنتمي لحسابك.');
+  }
+  if (attempt.isInvalidated) {
+    throw new Error('ATTEMPT_INVALIDATED:تم إلغاء صلاحية هذه المحاولة ولا يمكن متابعة الصوت عليها.');
+  }
+  if (attempt.status === 'suspended') {
+    throw new Error('ATTEMPT_SUSPENDED:محاولة الاختبار معلّقة حاليًا بانتظار إذن المعلم للاستئناف.');
+  }
+  if (attempt.status !== 'in_progress') {
+    throw new Error('AUDIO_NOT_ALLOWED:لا يمكن تشغيل القراءة الصوتية لمحاولة غير نشطة.');
+  }
+
+  const [item] = await db
+    .select()
+    .from(masarAttemptItems)
+    .where(
+      and(
+        eq(masarAttemptItems.id, params.attemptItemId),
+        eq(masarAttemptItems.attemptId, attempt.id)
+      )
+    )
+    .limit(1);
+
+  if (!item) {
+    throw new Error('NOT_FOUND:السؤال المطلوب غير موجود ضمن هذه المحاولة.');
+  }
+  if (item.answeredAt !== null) {
+    throw new Error('AUDIO_NOT_ALLOWED:تمت الإجابة على هذا السؤال مسبقًا ولا يمكن إعادة تشغيل الصوت له.');
+  }
+
+  const [[qRow], optRows, [skillSubjectRow]] = await Promise.all([
+    db.select().from(questions).where(eq(questions.id, item.questionId)).limit(1),
+    db
+      .select({
+        optionKey: questionOptions.optionKey,
+        optionText: questionOptions.optionText,
+        sortOrder: questionOptions.sortOrder,
+      })
+      .from(questionOptions)
+      .where(eq(questionOptions.questionId, item.questionId))
+      .orderBy(asc(questionOptions.sortOrder)),
+    db
+      .select({ subjectCode: subjects.code })
+      .from(skills)
+      .innerJoin(subjects, eq(subjects.id, skills.subjectId))
+      .where(eq(skills.id, item.skillId))
+      .limit(1),
+  ]);
+
+  if (!qRow) {
+    throw new Error('NOT_FOUND:تعذّر تحميل نص السؤال للقراءة الصوتية.');
+  }
+
+  const subjectCode = skillSubjectRow?.subjectCode ?? '';
+  const eligibility = isMasarQuestionAudioEligible({
+    subjectCode,
+    gradeLevel: attempt.gradeLevel,
+  });
+
+  if (!eligibility.enabled) {
+    throw new Error('AUDIO_NOT_ALLOWED:القراءة الصوتية متاحة لأسئلة الاستماع والصفوف الأولية (1–3) فقط.');
+  }
+
+  // Atomic conditional increment prevents double-click race conditions from exceeding 2 plays
+  const [updatedItem] = await db
+    .update(masarAttemptItems)
+    .set({
+      audioPlayCount: sql`${masarAttemptItems.audioPlayCount} + 1`,
+      lastAudioPlayedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(masarAttemptItems.id, item.id),
+        eq(masarAttemptItems.attemptId, attempt.id),
+        isNull(masarAttemptItems.answeredAt),
+        lt(masarAttemptItems.audioPlayCount, MASAR_AUDIO_MAX_PLAYS)
+      )
+    )
+    .returning({ audioPlayCount: masarAttemptItems.audioPlayCount });
+
+  if (!updatedItem) {
+    throw new Error('AUDIO_LIMIT_REACHED:استُنفِد الحد الأقصى للاستماع لهذا السؤال (مرتان فقط).');
+  }
+
+  let classificationMeta:
+    | {
+        categories: Array<{ key: string; label: string }>;
+        items: Array<{ key: string; text: string }>;
+      }
+    | undefined;
+
+  if (qRow.questionType === 'classification' && qRow.answerKeyJson) {
+    const ak = qRow.answerKeyJson as {
+      categories?: Array<{ key: string; label: string }>;
+      items?: Array<{ key: string; text: string }>;
+    };
+    if (Array.isArray(ak.categories) && Array.isArray(ak.items)) {
+      classificationMeta = {
+        categories: ak.categories.map((c) => ({ key: String(c.key), label: String(c.label) })),
+        items: ak.items.map((it) => ({ key: String(it.key), text: String(it.text) })),
+      };
+    }
+  }
+
+  const audio = buildMasarQuestionAudioMeta({
+    subjectCode,
+    gradeLevel: attempt.gradeLevel,
+    questionText: qRow.questionText,
+    questionType: qRow.questionType,
+    options: optRows.map((o) => ({ optionKey: o.optionKey, optionText: o.optionText })),
+    classificationMeta,
+    playCount: updatedItem.audioPlayCount,
+  });
+
+  return { audio };
 }
 
 // ============================================================================
@@ -2211,6 +2497,14 @@ export async function recordMasarIntegrityEvent(params: {
       updatedAt: now,
     })
     .where(eq(masarAttempts.id, attempt.id));
+
+  emitMasarLiveSessionEvent({
+    sessionId: attempt.sessionId,
+    organizationId: params.organizationId,
+    type: 'integrity_event',
+    attemptId: attempt.id,
+    studentUserId: params.studentUserId,
+  });
 
   return {
     violationCount: nextViolations,
@@ -2925,3 +3219,101 @@ export async function getMasarRetestGovernanceOverview(params: {
     invalidatedArchive: invalidatedArchive.slice(0, 60),
   };
 }
+
+// ============================================================================
+// Camera Snapshot Privacy Retention & Expired Snapshot Purge
+// ============================================================================
+
+export async function getMasarSnapshotRetentionSummary(
+  organizationId: number
+): Promise<MasarSnapshotRetentionSummaryDto> {
+  const cfg = await ensureMasarConfigRow(organizationId);
+  const retentionDays = Math.max(7, Math.min(365, cfg.snapshotRetentionDays ?? 90));
+  const cutoff = new Date(Date.now() - retentionDays * 86_400_000);
+
+  const [[totalRow], [expiredRow]] = await Promise.all([
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(masarCameraSnapshots)
+      .where(eq(masarCameraSnapshots.organizationId, organizationId)),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(masarCameraSnapshots)
+      .where(
+        and(
+          eq(masarCameraSnapshots.organizationId, organizationId),
+          lt(masarCameraSnapshots.capturedAt, cutoff)
+        )
+      ),
+  ]);
+
+  return {
+    organizationId,
+    retentionDays,
+    totalSnapshots: totalRow?.cnt ?? 0,
+    expiredSnapshots: expiredRow?.cnt ?? 0,
+    lastPurgedAt: cfg.lastSnapshotPurgeAt ? cfg.lastSnapshotPurgeAt.toISOString() : null,
+  };
+}
+
+export async function purgeExpiredMasarSnapshots(params: {
+  organizationId: number;
+  actorUserId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+  silentIfZero?: boolean;
+}): Promise<{
+  deletedCount: number;
+  retentionDays: number;
+  summary: MasarSnapshotRetentionSummaryDto;
+}> {
+  const cfg = await ensureMasarConfigRow(params.organizationId);
+  const retentionDays = Math.max(7, Math.min(365, cfg.snapshotRetentionDays ?? 90));
+  const cutoff = new Date(Date.now() - retentionDays * 86_400_000);
+
+  const deletedRows = await db
+    .delete(masarCameraSnapshots)
+    .where(
+      and(
+        eq(masarCameraSnapshots.organizationId, params.organizationId),
+        lt(masarCameraSnapshots.capturedAt, cutoff)
+      )
+    )
+    .returning({ id: masarCameraSnapshots.id });
+
+  const deletedCount = deletedRows.length;
+  const now = new Date();
+
+  if (deletedCount > 0 || !params.silentIfZero) {
+    await db
+      .update(masarOrgConfigs)
+      .set({
+        lastSnapshotPurgeAt: now,
+        updatedAt: now,
+      })
+      .where(eq(masarOrgConfigs.organizationId, params.organizationId));
+
+    await db.insert(auditLogs).values({
+      organizationId: params.organizationId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'masar.snapshots_purged',
+      resourceType: 'masar_camera_snapshot',
+      resourceId: String(params.organizationId),
+      metadataJson: {
+        deletedCount,
+        retentionDays,
+        cutoffIso: cutoff.toISOString(),
+      },
+      ipAddress: params.ipAddress ?? null,
+    });
+  }
+
+  const summary = await getMasarSnapshotRetentionSummary(params.organizationId);
+  return {
+    deletedCount,
+    retentionDays,
+    summary,
+  };
+}
+

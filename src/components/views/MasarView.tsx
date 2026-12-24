@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  BookOpen,
   BookOpenCheck,
   Building2,
   Calendar,
@@ -18,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -33,6 +35,7 @@ import {
   type MasarPrintableStudentReportDto,
   type MasarProctorSessionDto,
   type MasarServedQuestionDto,
+  type MasarSnapshotRetentionSummaryDto,
   type MasarSuperAdminOrgRowDto,
   type MasarTerm,
   type MasarTestMode,
@@ -53,6 +56,7 @@ import {
 } from '../masar/MasarPrintableReportModal.tsx';
 import { MasarStandardsGuidePanel } from '../masar/MasarStandardsGuidePanel.tsx';
 import { MasarRetestGovernancePanel } from '../masar/MasarRetestGovernancePanel.tsx';
+import { MasarReadingPassagesAdminPanel } from '../masar/MasarReadingPassagesAdminPanel.tsx';
 
 interface MasarViewProps {
   onStartPracticeSkill?: (skillId: number) => void;
@@ -65,6 +69,7 @@ type MasarTab =
   | 'school_settings'
   | 'teacher_sessions'
   | 'retest_governance'
+  | 'passages'
   | 'analytics'
   | 'standards'
   | 'student';
@@ -110,6 +115,9 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
 
   // School Admin config draft & new window form
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [snapshotRetention, setSnapshotRetention] =
+    useState<MasarSnapshotRetentionSummaryDto | null>(null);
+  const [purgingSnapshots, setPurgingSnapshots] = useState(false);
   const [policyDraft, setPolicyDraft] = useState<{
     defaultQuestionCount: number;
     defaultTestMode: MasarTestMode;
@@ -117,6 +125,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
     requireCamera: boolean;
     snapshotIntervalSec: number;
     requireFullscreen: boolean;
+    snapshotRetentionDays: number;
   }>({
     defaultQuestionCount: 36,
     defaultTestMode: 'comprehensive',
@@ -124,6 +133,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
     requireCamera: true,
     snapshotIntervalSec: 45,
     requireFullscreen: true,
+    snapshotRetentionDays: 90,
   });
 
   const [newWindowYear, setNewWindowYear] = useState('1447-1448');
@@ -201,6 +211,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
         requireCamera: cfgRes.config.requireCamera,
         snapshotIntervalSec: cfgRes.config.snapshotIntervalSec,
         requireFullscreen: cfgRes.config.requireFullscreen,
+        snapshotRetentionDays: cfgRes.config.snapshotRetentionDays ?? 90,
       });
       setSessionTestMode(cfgRes.config.defaultTestMode);
       setSessionQuestionCount(cfgRes.config.defaultQuestionCount);
@@ -213,16 +224,20 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
         const firstCompleted = stuRes.history.find((h) => h.status === 'completed');
         setSelectedHistoryId(firstCompleted?.id ?? stuRes.history[0]?.id ?? null);
       } else {
-        const [winRes, clsRes, sesRes, govRes] = await Promise.all([
+        const [winRes, clsRes, sesRes, govRes, retRes] = await Promise.all([
           apiClient.listMasarWindows(activeOrgId),
           apiClient.listClassrooms(activeOrgId).catch(() => ({ classrooms: [] as ClassroomDto[] })),
           apiClient.listMasarSessions(activeOrgId).catch(() => ({ sessions: [] as MasarProctorSessionDto[] })),
           apiClient.getMasarRetestGovernance(activeOrgId).catch(() => null),
+          isSchoolAdmin
+            ? apiClient.getMasarSnapshotRetention(activeOrgId).catch(() => null)
+            : Promise.resolve(null),
         ]);
         setWindows(winRes.windows);
         setClassrooms(clsRes.classrooms);
         setSessions(sesRes.sessions);
         setPendingRetestCount(govRes?.overview.summary.pendingRequestsCount ?? 0);
+        setSnapshotRetention(retRes?.summary ?? null);
 
         const activeWin =
           winRes.windows.find((w: MasarWindowDto) => w.status === 'active') ?? winRes.windows[0];
@@ -236,7 +251,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
     } finally {
       setLoadingOrgData(false);
     }
-  }, [activeOrgId, isPreviewRole, isStudentView]);
+  }, [activeOrgId, isPreviewRole, isSchoolAdmin, isStudentView]);
 
   const loadAnalytics = useCallback(async () => {
     if (!activeOrgId || isStudentView) return;
@@ -347,11 +362,33 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
     try {
       const res = await apiClient.updateMasarSchoolConfig(activeOrgId, policyDraft);
       setConfig(res.config);
-      setNotice('تم حفظ سياسات الاختبار التكيفي وضوابط النزاهة والكاميرا بنجاح.');
+      const retRes = await apiClient.getMasarSnapshotRetention(activeOrgId).catch(() => null);
+      if (retRes) setSnapshotRetention(retRes.summary);
+      setNotice('تم حفظ سياسات الاختبار التكيفي وضوابط النزاهة والخصوصية بنجاح.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر حفظ السياسات.');
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const handlePurgeExpiredSnapshots = async () => {
+    if (!activeOrgId) return;
+    setPurgingSnapshots(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await apiClient.purgeExpiredMasarSnapshots(activeOrgId);
+      setSnapshotRetention(res.summary);
+      setNotice(
+        res.deletedCount > 0
+          ? `تم تنظيف وحذف ${res.deletedCount} لقطة كاميرا منتهية الصلاحية (أقدم من ${res.retentionDays} يومًا) وتوثيق العملية في سجل التدقيق.`
+          : `لا توجد لقطات كاميرا أقدم من ${res.retentionDays} يومًا؛ سجل الخصوصية محدث بالكامل.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تنظيف اللقطات المنتهية.');
+    } finally {
+      setPurgingSnapshots(false);
     }
   };
 
@@ -656,6 +693,24 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
               {pendingRetestCount > 0
                 ? `حوكمة إعادة الاختبار (${pendingRetestCount})`
                 : 'حوكمة إعادة الاختبار'}
+            </button>
+          )}
+
+          {isSchoolAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedLiveSessionId(null);
+                setActiveTab('passages');
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-lg border transition-colors ${
+                activeTab === 'passages'
+                  ? 'bg-[#0F5C5C] text-white border-[#0F5C5C]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              مكتبة نصوص القراءة (PIRLS/PISA)
             </button>
           )}
 
@@ -987,6 +1042,27 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
                     />
                   </label>
 
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-semibold text-slate-700">
+                      فترة الاحتفاظ بلقطات التحقق (الخصوصية)
+                    </span>
+                    <select
+                      value={policyDraft.snapshotRetentionDays}
+                      onChange={(e) =>
+                        setPolicyDraft((p) => ({
+                          ...p,
+                          snapshotRetentionDays: Number(e.target.value) || 90,
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-xs bg-[#F7F9FA] border border-slate-200 rounded-lg"
+                    >
+                      <option value={30}>30 يومًا (حد أدنى للخصوصية)</option>
+                      <option value={60}>60 يومًا</option>
+                      <option value={90}>90 يومًا (موصى به — فصل دراسي)</option>
+                      <option value={180}>180 يومًا (نصف عام دراسي)</option>
+                    </select>
+                  </label>
+
                   <label className="flex items-center gap-2.5 pt-5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1015,6 +1091,53 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
                     </span>
                   </label>
                 </div>
+
+                {snapshotRetention && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F9FA] border border-slate-200 text-xs">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-800">
+                        حوكمة خصوصية لقطات الكاميرا (الاحتفاظ: {snapshotRetention.retentionDays} يومًا)
+                      </div>
+                      <div className="text-slate-600 tabular-nums">
+                        إجمالي اللقطات المحفوظة: <strong>{snapshotRetention.totalSnapshots}</strong> ·
+                        منتهية الصلاحية وجاهزة للتنظيف:{' '}
+                        <strong
+                          className={
+                            snapshotRetention.expiredSnapshots > 0
+                              ? 'text-amber-800'
+                              : 'text-emerald-700'
+                          }
+                        >
+                          {snapshotRetention.expiredSnapshots}
+                        </strong>
+                        {snapshotRetention.lastPurgedAt && (
+                          <span>
+                            {' '}
+                            · آخر تنظيف:{' '}
+                            {new Date(snapshotRetention.lastPurgedAt).toLocaleDateString('ar-SA')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {(activeRole === 'organization_admin' ||
+                      activeRole === 'platform_super_admin') && (
+                      <button
+                        type="button"
+                        disabled={purgingSnapshots}
+                        onClick={() => void handlePurgeExpiredSnapshots()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          {purgingSnapshots
+                            ? 'جاري التنظيف...'
+                            : 'تنظيف اللقطات المنتهية الآن'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex justify-end pt-2">
                   <button
@@ -1407,6 +1530,13 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
           organizationId={activeOrgId}
           onGovernanceChanged={() => void loadOrgWorkspace()}
         />
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 3C: Stage D Extended Reading Passages Library & Admin Editor      */}
+      {/* ===================================================================== */}
+      {activeTab === 'passages' && isSchoolAdmin && activeOrgId && (
+        <MasarReadingPassagesAdminPanel organizationId={activeOrgId} />
       )}
 
       {/* ===================================================================== */}
