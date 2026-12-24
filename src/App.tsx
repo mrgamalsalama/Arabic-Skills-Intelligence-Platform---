@@ -18,6 +18,7 @@ import { ExecutiveReportsView } from './components/views/ExecutiveReportsView.ts
 import { TracksHubView } from './components/views/TracksHubView.tsx';
 import { SubscriptionsView } from './components/views/SubscriptionsView.tsx';
 import { AiTutorView } from './components/views/AiTutorView.tsx';
+import { MasarView } from './components/views/MasarView.tsx';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator.tsx';
 import type { TrackType } from './shared/skills.ts';
 
@@ -230,6 +231,20 @@ function PlatformWorkspace() {
     }
     if (activeSection === 'practice' && canAccessPractice) {
       return <PracticeHubView initialSkillId={practiceSkillFilter} />;
+    }
+    if (
+      activeSection === 'masar' &&
+      (activeRole === 'platform_super_admin' ||
+        activeRole === 'organization_admin' ||
+        activeRole === 'academic_supervisor' ||
+        activeRole === 'teacher' ||
+        activeRole === 'student')
+    ) {
+      return (
+        <MasarView
+          onStartPracticeSkill={canAccessPractice ? handleStartSkillPractice : undefined}
+        />
+      );
     }
     if (activeSection === 'ai_tutor' && canAccessAiTutor) {
       return <AiTutorView onNavigate={(sec) => handleNavigate(sec)} />;

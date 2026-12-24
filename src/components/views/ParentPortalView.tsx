@@ -6,8 +6,10 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Compass,
   Copy,
   HeartHandshake,
+  Printer,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -16,8 +18,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
+import type {
+  MasarParentChildReportDto,
+  MasarPrintableStudentReportDto,
+} from '../../shared/masar.ts';
 import { ROLE_METADATA } from '../../shared/rbac.ts';
 import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shared/types.ts';
+import { MasarStudentA4ReportModal } from '../masar/MasarPrintableReportModal.tsx';
 import { ParentWeeklyDigestCard } from '../parent/ParentWeeklyDigestCard.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
@@ -52,6 +59,9 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [masarChildren, setMasarChildren] = useState<MasarParentChildReportDto[]>([]);
+  const [printableMasar, setPrintableMasar] = useState<MasarPrintableStudentReportDto | null>(null);
+  const [loadingPrint, setLoadingPrint] = useState(false);
 
   const handleCopyCode = (code: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -66,8 +76,12 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const { dashboard: data } = await apiClient.getParentPortalDashboard(activeOrgId);
+      const [{ dashboard: data }, masarRes] = await Promise.all([
+        apiClient.getParentPortalDashboard(activeOrgId),
+        apiClient.getMasarParentReports(activeOrgId).catch(() => ({ children: [] })),
+      ]);
       setDashboard(data);
+      setMasarChildren(masarRes.children);
       setSelectedStudentId((prev) => {
         if (prev && data.children.some((c) => c.studentId === prev)) {
           return prev;
@@ -80,6 +94,19 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
       setLoading(false);
     }
   }, [activeOrgId]);
+
+  const handlePrintChildMasar = async (attemptId: number) => {
+    if (!activeOrgId) return;
+    setLoadingPrint(true);
+    try {
+      const res = await apiClient.getMasarPrintableStudentReport(activeOrgId, attemptId);
+      setPrintableMasar(res.report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تجهيز تقرير مسار للطباعة.');
+    } finally {
+      setLoadingPrint(false);
+    }
+  };
 
   useEffect(() => {
     void loadDashboard();
@@ -592,9 +619,116 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                   </div>
                 </section>
               )}
+
+              {/* Phase 2: Masar Adaptive Growth Report for Guardian + Official A4 Print */}
+              {(() => {
+                const childMasar = masarChildren.find(
+                  (mc) => mc.studentProfileId === activeChild.studentId
+                );
+                const latest = childMasar?.latestCompletedAttempt ?? null;
+                if (!latest) return null;
+                return (
+                  <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div>
+                        <div className="text-xs font-semibold text-[#0F5C5C] flex items-center gap-1.5">
+                          <Compass className="w-4 h-4" />
+                          <span>اختبارات مسار للنمو التكيفي (مقياس 140 – 260)</span>
+                        </div>
+                        <h3 className="font-display text-base font-bold text-slate-900 mt-0.5">
+                          بطاقة النمو المعياري — {latest.windowTitleAr}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={loadingPrint}
+                        onClick={() => void handlePrintChildMasar(latest.id)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-[#0F5C5C] hover:bg-[#0B4747] disabled:bg-slate-300 text-white rounded-lg transition-colors"
+                      >
+                        <Printer className="w-4 h-4" />
+                        <span>
+                          {loadingPrint ? 'جاري التجهيز...' : 'طباعة تقرير مسار الرسمي (A4)'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="bg-[#F7F9FA] border border-slate-200 rounded-lg p-3.5">
+                        <div className="text-slate-500">درجة مقياس مسار</div>
+                        <div className="text-2xl font-extrabold text-[#0F5C5C] mt-1 tabular-nums">
+                          {latest.finalScaleScore ?? latest.currentScaleScore}
+                          <span className="text-xs font-normal text-slate-500 mr-1">
+                            ± {latest.sem}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="bg-[#F7F9FA] border border-slate-200 rounded-lg p-3.5">
+                        <div className="text-slate-500">الرتبة المئينية للصف</div>
+                        <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
+                          {latest.percentileRank !== null ? `${latest.percentileRank}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="bg-[#F7F9FA] border border-slate-200 rounded-lg p-3.5">
+                        <div className="text-slate-500">النمو الملحوظ</div>
+                        <div className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+                          {latest.observedGrowth !== null
+                            ? `${latest.observedGrowth >= 0 ? '+' : ''}${latest.observedGrowth}`
+                            : 'قياس أول'}
+                        </div>
+                      </div>
+                      <div className="bg-[#F7F9FA] border border-slate-200 rounded-lg p-3.5">
+                        <div className="text-slate-500">التصنيف المعياري</div>
+                        <div className="text-sm font-bold text-slate-900 mt-2">
+                          {latest.achievementBandLabelAr || 'ضمن المتوسط'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      {latest.domainScores.map((ds) => (
+                        <div
+                          key={ds.domainCode}
+                          className="border border-slate-200 rounded-lg p-3 space-y-1"
+                        >
+                          <div className="font-semibold text-slate-800">{ds.labelAr}</div>
+                          <div className="text-lg font-bold text-[#0F5C5C] tabular-nums">
+                            {ds.score}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {latest.readySkills.length > 0 && (
+                      <div className="pt-2 border-t border-slate-100">
+                        <div className="text-xs font-bold text-slate-800 mb-2">
+                          أهم المهارات المقترحة للدعم المنزلي الآن:
+                        </div>
+                        <div className="grid sm:grid-cols-2 gap-2.5 text-xs">
+                          {latest.readySkills.slice(0, 4).map((sk) => (
+                            <div
+                              key={sk.skillId}
+                              className="p-3 rounded-lg bg-[#F7F9FA] border border-slate-200/80"
+                            >
+                              <div className="font-bold text-slate-900">{sk.skillTitle}</div>
+                              <div className="text-slate-600 mt-0.5">{sk.reasonAr}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
             </div>
           )}
         </>
+      )}
+
+      {printableMasar && (
+        <MasarStudentA4ReportModal
+          report={printableMasar}
+          onClose={() => setPrintableMasar(null)}
+        />
       )}
     </div>
   );

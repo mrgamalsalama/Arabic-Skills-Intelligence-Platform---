@@ -15,15 +15,19 @@ export const createPool = () => {
       database: process.env.SQL_DB_NAME,
       max: 10,
       min: 0,
-      idleTimeoutMillis: 15000,
+      idleTimeoutMillis: 8000,
       connectionTimeoutMillis: 20000,
       keepAlive: true,
-      keepAliveInitialDelayMillis: 10000,
+      keepAliveInitialDelayMillis: 5000,
       allowExitOnIdle: true,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      // Cloud SQL scale-to-zero or proxy idle timeouts may close idle sockets;
+      // pg.Pool automatically evicts the dead client, so only log non-transient errors.
+      if (!isTransientDbError(err)) {
+        console.error('Unexpected error on idle SQL pool client:', err);
+      }
     });
   }
   return global._postgresPool;
@@ -96,7 +100,7 @@ export async function withDbRetry<T>(
   operation: () => Promise<T>,
   options: { maxAttempts?: number; baseDelayMs?: number } = {}
 ): Promise<T> {
-  const maxAttempts = options.maxAttempts ?? 3;
+  const maxAttempts = options.maxAttempts ?? 4;
   const baseDelayMs = options.baseDelayMs ?? 250;
 
   let lastError: unknown;
@@ -109,9 +113,6 @@ export async function withDbRetry<T>(
         throw error;
       }
       const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
-      console.warn(
-        `Transient PostgreSQL connection error (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms...`
-      );
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }

@@ -40,6 +40,7 @@ const SECTION_TITLES: Record<NavSection, string> = {
   overview: 'لوحة التحكم',
   teacher: 'لوحة المعلم والواجبات',
   practice: 'التدريب التكيفي',
+  masar: 'اختبارات مسار التكيفية',
   ai_tutor: 'المرشد الذكي التربوي',
   tracks: 'المسارات التعليمية',
   parent: 'بوابة ولي الأمر',
@@ -108,6 +109,17 @@ export function AppShell({
       label: 'التدريب التكيفي',
       icon: Target,
       visible: activeRole === 'student' || activeRole === 'platform_super_admin',
+    },
+    {
+      id: 'masar',
+      label: 'اختبارات مسار',
+      icon: Compass,
+      visible:
+        activeRole === 'platform_super_admin' ||
+        activeRole === 'organization_admin' ||
+        activeRole === 'academic_supervisor' ||
+        activeRole === 'teacher' ||
+        activeRole === 'student',
     },
     {
       id: 'ai_tutor',

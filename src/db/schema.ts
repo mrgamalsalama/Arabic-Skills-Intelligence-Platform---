@@ -1279,6 +1279,306 @@ export const questionProductionBatches = pgTable(
   ]
 );
 
+// 40. masar_org_configs (3-Tier Governance: Super Admin enables org -> School Admin enables Masar & policies)
+export const masarOrgConfigs = pgTable(
+  'masar_org_configs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    platformEnabled: boolean('platform_enabled').notNull().default(false),
+    platformUpdatedByUserId: integer('platform_updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    platformUpdatedAt: timestamp('platform_updated_at', { withTimezone: true }),
+    schoolEnabled: boolean('school_enabled').notNull().default(false),
+    schoolUpdatedByUserId: integer('school_updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    schoolUpdatedAt: timestamp('school_updated_at', { withTimezone: true }),
+    defaultQuestionCount: integer('default_question_count').notNull().default(36),
+    defaultTestMode: text('default_test_mode').notNull().default('comprehensive'), // comprehensive | reading | grammar_spelling
+    violationWarningLimit: integer('violation_warning_limit').notNull().default(2), // 2 warnings -> 3rd suspends
+    requireCamera: boolean('require_camera').notNull().default(true),
+    snapshotIntervalSec: integer('snapshot_interval_sec').notNull().default(45),
+    requireFullscreen: boolean('require_fullscreen').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_org_configs_org').on(table.organizationId),
+    index('idx_masar_org_configs_enabled').on(table.platformEnabled, table.schoolEnabled),
+  ]
+);
+
+// 41. masar_windows (Seasonal Longitudinal Windows: Fall / Winter / Spring)
+export const masarWindows = pgTable(
+  'masar_windows',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    academicYear: text('academic_year').notNull().default('1447-1448'),
+    term: text('term').notNull(), // fall | winter | spring
+    titleAr: text('title_ar').notNull(),
+    status: text('status').notNull().default('active'), // active | scheduled | closed
+    startsAt: timestamp('starts_at', { withTimezone: true }),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_windows_org_year_term').on(
+      table.organizationId,
+      table.academicYear,
+      table.term
+    ),
+    index('idx_masar_windows_org_status').on(table.organizationId, table.status),
+  ]
+);
+
+// 42. masar_proctor_sessions (Teacher-Opened Classroom Session with Secure Passcode)
+export const masarProctorSessions = pgTable(
+  'masar_proctor_sessions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    windowId: integer('window_id')
+      .notNull()
+      .references(() => masarWindows.id, { onDelete: 'cascade' }),
+    classroomId: integer('classroom_id')
+      .notNull()
+      .references(() => classrooms.id, { onDelete: 'cascade' }),
+    teacherUserId: integer('teacher_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    titleAr: text('title_ar').notNull(),
+    testMode: text('test_mode').notNull().default('comprehensive'), // comprehensive | reading | grammar_spelling
+    targetQuestionCount: integer('target_question_count').notNull().default(36),
+    passcodeHash: text('passcode_hash').notNull(),
+    passcodeDisplay: text('passcode_display').notNull(), // Visible ONLY to teacher / school admin / super admin
+    passcodeUpdatedAt: timestamp('passcode_updated_at', { withTimezone: true }).defaultNow().notNull(),
+    status: text('status').notNull().default('open'), // open | paused | closed
+    requireCamera: boolean('require_camera').notNull().default(true),
+    requireFullscreen: boolean('require_fullscreen').notNull().default(true),
+    violationWarningLimit: integer('violation_warning_limit').notNull().default(2),
+    snapshotIntervalSec: integer('snapshot_interval_sec').notNull().default(45),
+    openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_masar_sessions_org_status').on(table.organizationId, table.status),
+    index('idx_masar_sessions_classroom').on(table.classroomId, table.status),
+    index('idx_masar_sessions_teacher').on(table.teacherUserId, table.status),
+  ]
+);
+
+// 43. masar_attempts (Student Adaptive Attempt & Proctoring State)
+export const masarAttempts = pgTable(
+  'masar_attempts',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    windowId: integer('window_id')
+      .notNull()
+      .references(() => masarWindows.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => masarProctorSessions.id, { onDelete: 'cascade' }),
+    studentUserId: integer('student_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    studentProfileId: integer('student_profile_id').references(() => students.id, {
+      onDelete: 'set null',
+    }),
+    gradeLevel: integer('grade_level').notNull().default(4),
+    testMode: text('test_mode').notNull().default('comprehensive'),
+    status: text('status').notNull().default('preflight'), // preflight | in_progress | suspended | completed | terminated
+    targetQuestionCount: integer('target_question_count').notNull().default(36),
+    answeredCount: integer('answered_count').notNull().default(0),
+    correctCount: integer('correct_count').notNull().default(0),
+    currentScaleScore: integer('current_scale_score').notNull().default(185), // 140..260 longitudinal Masar scale
+    semTenths: integer('sem_tenths').notNull().default(140), // 14.0 -> converges toward ~3.0
+    finalScaleScore: integer('final_scale_score'),
+    projectedGrowth: integer('projected_growth'),
+    percentileRank: integer('percentile_rank'),
+    rapidGuessCount: integer('rapid_guess_count').notNull().default(0),
+    rapidGuessFlag: boolean('rapid_guess_flag').notNull().default(false),
+    violationCount: integer('violation_count').notNull().default(0),
+    suspendCount: integer('suspend_count').notNull().default(0),
+    cameraVerified: boolean('camera_verified').notNull().default(false),
+    cameraActive: boolean('camera_active').notNull().default(false),
+    fullscreenActive: boolean('fullscreen_active').notNull().default(false),
+    consentAcceptedAt: timestamp('consent_accepted_at', { withTimezone: true }),
+    lastHeartbeatAt: timestamp('last_heartbeat_at', { withTimezone: true }),
+    suspendedReasonAr: text('suspended_reason_ar'),
+    suspendedAt: timestamp('suspended_at', { withTimezone: true }),
+    resumedByUserId: integer('resumed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resumedAt: timestamp('resumed_at', { withTimezone: true }),
+    domainScoresJson: jsonb('domain_scores_json')
+      .$type<Record<string, { score: number; answered: number; correct: number; labelAr: string }>>()
+      .notNull()
+      .default({}),
+    readySkillsJson: jsonb('ready_skills_json')
+      .$type<
+        Array<{
+          skillId: number;
+          skillCode: string;
+          skillTitle: string;
+          domainCode: string;
+          domainLabelAr: string;
+          priority: 'remediate' | 'ready_now' | 'enrich';
+          reasonAr: string;
+        }>
+      >()
+      .notNull()
+      .default([]),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_attempts_session_student').on(table.sessionId, table.studentUserId),
+    index('idx_masar_attempts_org_window').on(table.organizationId, table.windowId),
+    index('idx_masar_attempts_student').on(table.studentUserId, table.status),
+    index('idx_masar_attempts_session_status').on(table.sessionId, table.status),
+  ]
+);
+
+// 44. masar_attempt_items (Item-level CAT trace + empirical response timings)
+export const masarAttemptItems = pgTable(
+  'masar_attempt_items',
+  {
+    id: serial('id').primaryKey(),
+    attemptId: integer('attempt_id')
+      .notNull()
+      .references(() => masarAttempts.id, { onDelete: 'cascade' }),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'cascade' }),
+    skillId: integer('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'cascade' }),
+    domainCode: text('domain_code').notNull(), // reading | vocabulary | structures | writing_comm
+    itemOrder: integer('item_order').notNull(),
+    calibratedScale: integer('calibrated_scale').notNull(), // 140..260
+    thetaBefore: integer('theta_before').notNull(),
+    thetaAfter: integer('theta_after'),
+    submittedAnswerJson: jsonb('submitted_answer_json').$type<Record<string, unknown>>(),
+    isCorrect: boolean('is_correct'),
+    responseTimeMs: integer('response_time_ms'),
+    isRapidGuess: boolean('is_rapid_guess').notNull().default(false),
+    servedAt: timestamp('served_at', { withTimezone: true }).defaultNow().notNull(),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_attempt_items_order').on(table.attemptId, table.itemOrder),
+    uniqueIndex('uq_masar_attempt_items_question').on(table.attemptId, table.questionId),
+    index('idx_masar_attempt_items_attempt').on(table.attemptId),
+  ]
+);
+
+// 45. masar_integrity_events (Integrity Radar Event Stream)
+export const masarIntegrityEvents = pgTable(
+  'masar_integrity_events',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => masarProctorSessions.id, { onDelete: 'cascade' }),
+    attemptId: integer('attempt_id')
+      .notNull()
+      .references(() => masarAttempts.id, { onDelete: 'cascade' }),
+    studentUserId: integer('student_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    eventType: text('event_type').notNull(),
+    severity: text('severity').notNull().default('warning'), // info | warning | critical
+    detailAr: text('detail_ar').notNull(),
+    actionTaken: text('action_taken').notNull().default('logged'), // logged | warned | suspended | resumed | terminated
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_masar_integrity_session').on(table.sessionId, table.createdAt),
+    index('idx_masar_integrity_attempt').on(table.attemptId, table.createdAt),
+  ]
+);
+
+// 46. masar_camera_snapshots (Compressed Periodic & Violation Verification Snapshots)
+export const masarCameraSnapshots = pgTable(
+  'masar_camera_snapshots',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    sessionId: integer('session_id')
+      .notNull()
+      .references(() => masarProctorSessions.id, { onDelete: 'cascade' }),
+    attemptId: integer('attempt_id')
+      .notNull()
+      .references(() => masarAttempts.id, { onDelete: 'cascade' }),
+    studentUserId: integer('student_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    triggerType: text('trigger_type').notNull().default('periodic'), // entry | periodic | violation
+    imageDataUrl: text('image_data_url').notNull(),
+    brightnessScore: integer('brightness_score').notNull().default(120),
+    isDarkFrame: boolean('is_dark_frame').notNull().default(false),
+    capturedAt: timestamp('captured_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_masar_snapshots_attempt').on(table.attemptId, table.capturedAt),
+    index('idx_masar_snapshots_session').on(table.sessionId, table.capturedAt),
+  ]
+);
+
+// 47. masar_item_calibrations (Phase 2: Empirical Rasch 1PL IRT Item Calibration & Drift Tracking)
+export const masarItemCalibrations = pgTable(
+  'masar_item_calibrations',
+  {
+    id: serial('id').primaryKey(),
+    questionId: integer('question_id')
+      .notNull()
+      .references(() => questions.id, { onDelete: 'cascade' }),
+    heuristicScale: integer('heuristic_scale').notNull(),
+    empiricalScale: integer('empirical_scale').notNull(),
+    effectiveScale: integer('effective_scale').notNull(),
+    exposureCount: integer('exposure_count').notNull().default(0),
+    correctCount: integer('correct_count').notNull().default(0),
+    pValuePct: integer('p_value_pct').notNull().default(50),
+    meanThetaCorrect: integer('mean_theta_correct'),
+    meanThetaIncorrect: integer('mean_theta_incorrect'),
+    discriminationIndex: integer('discrimination_index').notNull().default(0), // hundredths (-100..+100)
+    driftPoints: integer('drift_points').notNull().default(0),
+    calibrationStatus: text('calibration_status').notNull().default('heuristic_only'), // heuristic_only | preliminary | calibrated | flagged_drift | flagged_low_disc
+    lastCalibratedAt: timestamp('last_calibrated_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_item_calibrations_question').on(table.questionId),
+    index('idx_masar_item_calibrations_status').on(table.calibrationStatus, table.exposureCount),
+  ]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

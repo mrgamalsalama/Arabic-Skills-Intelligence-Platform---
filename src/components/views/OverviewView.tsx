@@ -22,6 +22,7 @@ export type NavSection =
   | 'overview'
   | 'teacher'
   | 'practice'
+  | 'masar'
   | 'ai_tutor'
   | 'tracks'
   | 'parent'

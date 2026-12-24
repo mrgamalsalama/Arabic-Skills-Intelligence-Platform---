@@ -1,0 +1,855 @@
+// ============================================================================
+// Masar Adaptive Growth Assessment (140-260 Longitudinal Arabic Scale)
+// Shared Types, Calibration Engine, Grade Norms & Proctoring Contracts
+// ============================================================================
+
+export type MasarTestMode = 'comprehensive' | 'reading' | 'grammar_spelling';
+export type MasarTerm = 'fall' | 'winter' | 'spring';
+export type MasarWindowStatus = 'active' | 'scheduled' | 'closed';
+export type MasarSessionStatus = 'open' | 'paused' | 'closed';
+export type MasarAttemptStatus =
+  | 'preflight'
+  | 'in_progress'
+  | 'suspended'
+  | 'completed'
+  | 'terminated';
+
+export type MasarDomainCode = 'reading' | 'vocabulary' | 'structures' | 'writing_comm';
+
+export type MasarIntegrityEventType =
+  | 'tab_switch'
+  | 'window_blur'
+  | 'fullscreen_exit'
+  | 'camera_lost'
+  | 'camera_covered'
+  | 'screenshot_shortcut'
+  | 'copy_paste_attempt'
+  | 'devtools_attempt'
+  | 'rapid_guessing_alert'
+  | 'auto_suspended'
+  | 'teacher_resumed'
+  | 'teacher_terminated';
+
+export const MASAR_SCALE_MIN = 140;
+export const MASAR_SCALE_MAX = 260;
+export const MASAR_RAPID_GUESS_THRESHOLD_MS = 3800; // < 3.8s triggers rapid-guessing detection
+
+export const MASAR_TERM_LABELS: Record<MasarTerm, string> = {
+  fall: 'الخريف (بداية العام)',
+  winter: 'الشتاء (منتصف العام)',
+  spring: 'الربيع (نهاية العام)',
+};
+
+export const MASAR_TEST_MODE_META: Record<
+  MasarTestMode,
+  {
+    code: MasarTestMode;
+    labelAr: string;
+    shortAr: string;
+    descriptionAr: string;
+    domains: MasarDomainCode[];
+    recommendedQuestionCount: number;
+  }
+> = {
+  comprehensive: {
+    code: 'comprehensive',
+    labelAr: 'الاختبار الشامل للغة العربية (4 مجالات)',
+    shortAr: 'شامل (4 مجالات)',
+    descriptionAr:
+      'يقيس النمو المتوازن في القراءة والفهم، والثروة اللغوية، والتراكيب والأساليب، والكتابة والإملاء والتواصل.',
+    domains: ['reading', 'vocabulary', 'structures', 'writing_comm'],
+    recommendedQuestionCount: 36,
+  },
+  reading: {
+    code: 'reading',
+    labelAr: 'اختبار مسار التخصصي — القراءة والمفردات',
+    shortAr: 'القراءة والمفردات',
+    descriptionAr:
+      'قياس تكيفي معمّق لمهارات الفهم القرائي والتحليل النصي والثروة اللغوية والدلالة.',
+    domains: ['reading', 'vocabulary'],
+    recommendedQuestionCount: 28,
+  },
+  grammar_spelling: {
+    code: 'grammar_spelling',
+    labelAr: 'اختبار مسار التخصصي — التراكيب والإملاء',
+    shortAr: 'التراكيب والإملاء',
+    descriptionAr:
+      'قياس تكيفي معمّق لمهارات النحو والصرف والبلاغة وقواعد الرسم الإملائي والكتابة.',
+    domains: ['structures', 'writing_comm'],
+    recommendedQuestionCount: 28,
+  },
+};
+
+export const MASAR_DOMAIN_META: Record<
+  MasarDomainCode,
+  {
+    code: MasarDomainCode;
+    labelAr: string;
+    subjectCodes: string[];
+  }
+> = {
+  reading: {
+    code: 'reading',
+    labelAr: 'القراءة والفهم والاستيعاب',
+    subjectCodes: ['RD'],
+  },
+  vocabulary: {
+    code: 'vocabulary',
+    labelAr: 'الثروة اللغوية والدلالة',
+    subjectCodes: ['VC'],
+  },
+  structures: {
+    code: 'structures',
+    labelAr: 'التراكيب والأساليب اللغوية',
+    subjectCodes: ['GR', 'MO', 'RH'],
+  },
+  writing_comm: {
+    code: 'writing_comm',
+    labelAr: 'الكتابة والإملاء والتواصل',
+    subjectCodes: ['SP', 'WR', 'LC'],
+  },
+};
+
+export const MASAR_OBJECTIVE_TYPES = [
+  'mcq',
+  'true_false',
+  'fill_blank',
+  'error_spotting',
+  'classification',
+] as const;
+
+export const MASAR_INTEGRITY_EVENT_LABELS: Record<
+  MasarIntegrityEventType,
+  { labelAr: string; severity: 'info' | 'warning' | 'critical'; countsAsViolation: boolean }
+> = {
+  tab_switch: {
+    labelAr: 'تبديل التبويب أو الانتقال لتطبيق آخر',
+    severity: 'critical',
+    countsAsViolation: true,
+  },
+  window_blur: {
+    labelAr: 'فقدان التركيز عن نافذة الاختبار',
+    severity: 'warning',
+    countsAsViolation: true,
+  },
+  fullscreen_exit: {
+    labelAr: 'الخروج من وضع ملء الشاشة الإلزامي',
+    severity: 'critical',
+    countsAsViolation: true,
+  },
+  camera_lost: {
+    labelAr: 'انقطاع أو إيقاف بث الكاميرا أثناء الاختبار',
+    severity: 'critical',
+    countsAsViolation: true,
+  },
+  camera_covered: {
+    labelAr: 'تغطية عدسة الكاميرا أو إعتام الصورة بالكامل',
+    severity: 'warning',
+    countsAsViolation: true,
+  },
+  screenshot_shortcut: {
+    labelAr: 'محاولة استخدام اختصار تصوير الشاشة أو الطباعة',
+    severity: 'critical',
+    countsAsViolation: true,
+  },
+  copy_paste_attempt: {
+    labelAr: 'محاولة نسخ أو لصق أو فتح القائمة المختصرة',
+    severity: 'warning',
+    countsAsViolation: true,
+  },
+  devtools_attempt: {
+    labelAr: 'محاولة فتح أدوات المطور أو فحص الصفحة',
+    severity: 'critical',
+    countsAsViolation: true,
+  },
+  rapid_guessing_alert: {
+    labelAr: 'رصد نمط اندفاع عشوائي سريع في الإجابات',
+    severity: 'warning',
+    countsAsViolation: false,
+  },
+  auto_suspended: {
+    labelAr: 'تعليق تلقائي للجلسة لتجاوز حد الإنذارات',
+    severity: 'critical',
+    countsAsViolation: false,
+  },
+  teacher_resumed: {
+    labelAr: 'فك التعليق والسماح بالاستئناف بواسطة المعلم',
+    severity: 'info',
+    countsAsViolation: false,
+  },
+  teacher_terminated: {
+    labelAr: 'إنهاء المحاولة وإغلاقها بواسطة المعلم',
+    severity: 'critical',
+    countsAsViolation: false,
+  },
+};
+
+// Longitudinal Grade Norms (Grades 1..12) on the 140..260 Masar scale
+// Modeled cleanly after NWEA MAP vertical scale progression
+export const MASAR_GRADE_NORMS: Record<
+  number,
+  { fallMean: number; winterMean: number; springMean: number; expectedAnnualGrowth: number; sd: number }
+> = {
+  1: { fallMean: 152, winterMean: 158, springMean: 164, expectedAnnualGrowth: 12, sd: 12 },
+  2: { fallMean: 164, winterMean: 170, springMean: 176, expectedAnnualGrowth: 12, sd: 13 },
+  3: { fallMean: 175, winterMean: 180, springMean: 185, expectedAnnualGrowth: 10, sd: 13 },
+  4: { fallMean: 185, winterMean: 189, springMean: 194, expectedAnnualGrowth: 9, sd: 14 },
+  5: { fallMean: 194, winterMean: 198, springMean: 202, expectedAnnualGrowth: 8, sd: 14 },
+  6: { fallMean: 202, winterMean: 205, springMean: 209, expectedAnnualGrowth: 7, sd: 14 },
+  7: { fallMean: 209, winterMean: 212, springMean: 215, expectedAnnualGrowth: 6, sd: 15 },
+  8: { fallMean: 215, winterMean: 218, springMean: 221, expectedAnnualGrowth: 6, sd: 15 },
+  9: { fallMean: 221, winterMean: 223, springMean: 226, expectedAnnualGrowth: 5, sd: 15 },
+  10: { fallMean: 226, winterMean: 228, springMean: 231, expectedAnnualGrowth: 5, sd: 15 },
+  11: { fallMean: 231, winterMean: 233, springMean: 235, expectedAnnualGrowth: 4, sd: 15 },
+  12: { fallMean: 235, winterMean: 237, springMean: 240, expectedAnnualGrowth: 4, sd: 15 },
+};
+
+export function getGradeNorm(gradeLevel: number, term: MasarTerm = 'fall') {
+  const clamped = Math.max(1, Math.min(12, Math.round(gradeLevel || 4)));
+  const norm = MASAR_GRADE_NORMS[clamped];
+  const mean =
+    term === 'spring' ? norm.springMean : term === 'winter' ? norm.winterMean : norm.fallMean;
+  return { ...norm, gradeLevel: clamped, termMean: mean };
+}
+
+export function mapSubjectToMasarDomain(subjectCode: string): MasarDomainCode {
+  const upper = subjectCode.toUpperCase();
+  if (upper === 'RD') return 'reading';
+  if (upper === 'VC') return 'vocabulary';
+  if (upper === 'GR' || upper === 'MO' || upper === 'RH') return 'structures';
+  return 'writing_comm';
+}
+
+/**
+ * Deterministic initial IRT item difficulty calibration on the 140..260 Masar scale
+ * computed from (gradeBand x difficultyLevel 1..4 x questionType).
+ */
+export function calibrateQuestionMasarScale(params: {
+  gradeBand: string;
+  difficultyLevel: number;
+  questionType: string;
+}): number {
+  const bandBase: Record<string, number> = {
+    '1-3': 162,
+    '4-6': 192,
+    '7-9': 216,
+    '10-12': 236,
+  };
+  const base = bandBase[params.gradeBand] ?? 192;
+  const diff = Math.max(1, Math.min(5, Math.round(params.difficultyLevel || 2)));
+  // Level 1: -10, Level 2: -2, Level 3: +6, Level 4: +14, Level 5: +18
+  const diffOffset = (diff - 2) * 8 - 2;
+  const typeOffsetMap: Record<string, number> = {
+    true_false: -4,
+    mcq: 0,
+    classification: 2,
+    fill_blank: 4,
+    error_spotting: 5,
+  };
+  const typeOffset = typeOffsetMap[params.questionType] ?? 0;
+  return Math.max(MASAR_SCALE_MIN, Math.min(MASAR_SCALE_MAX, Math.round(base + diffOffset + typeOffset)));
+}
+
+/**
+ * Logistic 1PL (Rasch) probability of a correct response on the 140..260 scale.
+ * Scale factor 14 maps 1 logit ~= 14 Masar points.
+ */
+export function masarRaschProbability(thetaScale: number, itemScale: number): number {
+  const logit = (thetaScale - itemScale) / 14;
+  return 1 / (1 + Math.exp(-logit));
+}
+
+/**
+ * Updates student Masar scale score (140..260) & SEM (in tenths) after an answered item.
+ * Uses adaptive Bayesian-damped Fisher-information update (stable on early items, converges cleanly).
+ */
+export function updateMasarAbilityEstimate(params: {
+  currentScale: number;
+  itemScale: number;
+  isCorrect: boolean;
+  answeredCountAfter: number;
+  isRapidGuess: boolean;
+}): { nextScale: number; nextSemTenths: number } {
+  const p = masarRaschProbability(params.currentScale, params.itemScale);
+  const residual = (params.isCorrect ? 1 : 0) - p;
+  // Adaptive step size: larger on first 8 items to bracket student level fast, finer later for precision
+  const baseStep =
+    params.answeredCountAfter <= 6
+      ? 14
+      : params.answeredCountAfter <= 15
+        ? 9.5
+        : params.answeredCountAfter <= 25
+          ? 6.5
+          : 4.5;
+  // Dampen downward swings slightly if marked as rapid guess? No—standard MAP still scores rapid guesses
+  // as answered items while flagging the effort metric transparently.
+  const delta = residual * baseStep;
+  const nextScale = Math.max(
+    MASAR_SCALE_MIN,
+    Math.min(MASAR_SCALE_MAX, Math.round(params.currentScale + delta))
+  );
+
+  // Fisher info approximation -> SEM shrinks smoothly from ~14.0 down to ~2.8
+  const approxSem = Math.max(2.6, Math.min(14.0, 16.5 / Math.sqrt(params.answeredCountAfter + 1.2)));
+  const nextSemTenths = Math.round(approxSem * 10);
+
+  return { nextScale, nextSemTenths };
+}
+
+/**
+ * Normal CDF approximation for grade-level Percentile Rank (1..99).
+ */
+export function computeMasarPercentile(score: number, gradeLevel: number, term: MasarTerm = 'fall'): number {
+  const norm = getGradeNorm(gradeLevel, term);
+  const z = (score - norm.termMean) / Math.max(6, norm.sd);
+  // Abramowitz & Stegun erf approximation
+  const sign = z < 0 ? -1 : 1;
+  const absX = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * absX);
+  const y =
+    1 -
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+      Math.exp(-absX * absX);
+  const cdf = 0.5 * (1 + sign * y);
+  return Math.max(1, Math.min(99, Math.round(cdf * 100)));
+}
+
+export function classifyMasarAchievementBand(percentile: number): {
+  code: 'high' | 'above_avg' | 'average' | 'low_avg' | 'low';
+  labelAr: string;
+} {
+  if (percentile >= 81) return { code: 'high', labelAr: 'متفوّق (الشريحة العليا)' };
+  if (percentile >= 61) return { code: 'above_avg', labelAr: 'فوق المتوسط' };
+  if (percentile >= 41) return { code: 'average', labelAr: 'ضمن المتوسط المعياري' };
+  if (percentile >= 21) return { code: 'low_avg', labelAr: 'دون المتوسط — يحتاج تعزيزًا' };
+  return { code: 'low', labelAr: 'تأسيسي — أولوية تدخل عاجل' };
+}
+
+// ============================================================================
+// DTO Contracts (Shared between Express API & React UI)
+// ============================================================================
+
+export interface MasarOrgConfigDto {
+  organizationId: number;
+  organizationName: string;
+  schoolCode: string;
+  platformEnabled: boolean;
+  schoolEnabled: boolean;
+  effectiveEnabled: boolean;
+  defaultQuestionCount: number;
+  defaultTestMode: MasarTestMode;
+  violationWarningLimit: number;
+  requireCamera: boolean;
+  snapshotIntervalSec: number;
+  requireFullscreen: boolean;
+  platformUpdatedAt: string | null;
+  schoolUpdatedAt: string | null;
+}
+
+export interface MasarSuperAdminOrgRowDto extends MasarOrgConfigDto {
+  orgStatus: string;
+  city: string | null;
+  activeWindowsCount: number;
+  sessionsCount: number;
+  completedAttemptsCount: number;
+}
+
+export interface MasarWindowDto {
+  id: number;
+  organizationId: number;
+  academicYear: string;
+  term: MasarTerm;
+  termLabelAr: string;
+  titleAr: string;
+  status: MasarWindowStatus;
+  startsAt: string | null;
+  endsAt: string | null;
+  sessionsCount: number;
+  completedAttemptsCount: number;
+}
+
+export interface MasarProctorSessionDto {
+  id: number;
+  organizationId: number;
+  windowId: number;
+  windowTitleAr: string;
+  windowTerm: MasarTerm;
+  academicYear: string;
+  classroomId: number;
+  classroomName: string;
+  gradeLevel: number;
+  teacherUserId: number;
+  teacherName: string;
+  titleAr: string;
+  testMode: MasarTestMode;
+  testModeLabelAr: string;
+  targetQuestionCount: number;
+  passcodeDisplay?: string; // Stripped for students!
+  status: MasarSessionStatus;
+  requireCamera: boolean;
+  requireFullscreen: boolean;
+  violationWarningLimit: number;
+  snapshotIntervalSec: number;
+  openedAt: string;
+  closedAt: string | null;
+  enrolledCount: number;
+  activeCount: number;
+  suspendedCount: number;
+  completedCount: number;
+}
+
+export interface MasarSnapshotDto {
+  id: number;
+  triggerType: 'entry' | 'periodic' | 'violation';
+  imageDataUrl: string;
+  brightnessScore: number;
+  isDarkFrame: boolean;
+  capturedAt: string;
+}
+
+export interface MasarIntegrityEventDto {
+  id: number;
+  attemptId: number;
+  studentName: string;
+  eventType: MasarIntegrityEventType;
+  eventLabelAr: string;
+  severity: 'info' | 'warning' | 'critical';
+  detailAr: string;
+  actionTaken: 'logged' | 'warned' | 'suspended' | 'resumed' | 'terminated';
+  createdAt: string;
+}
+
+export interface MasarLiveStudentRadarDto {
+  attemptId: number | null;
+  studentUserId: number;
+  studentName: string;
+  studentEmail: string;
+  gradeLevel: number;
+  status: 'not_joined' | MasarAttemptStatus;
+  answeredCount: number;
+  targetQuestionCount: number;
+  currentScaleScore: number | null;
+  finalScaleScore: number | null;
+  violationCount: number;
+  suspendCount: number;
+  rapidGuessCount: number;
+  rapidGuessFlag: boolean;
+  cameraVerified: boolean;
+  cameraActive: boolean;
+  fullscreenActive: boolean;
+  suspendedReasonAr: string | null;
+  lastHeartbeatAt: string | null;
+  latestSnapshot: MasarSnapshotDto | null;
+  recentEvents: MasarIntegrityEventDto[];
+}
+
+export interface MasarLiveSessionDetailDto {
+  session: MasarProctorSessionDto;
+  students: MasarLiveStudentRadarDto[];
+  recentEvents: MasarIntegrityEventDto[];
+}
+
+export interface MasarServedQuestionDto {
+  attemptItemId: number;
+  itemOrder: number;
+  totalQuestions: number;
+  domainCode: MasarDomainCode;
+  domainLabelAr: string;
+  questionId: number;
+  questionType: 'mcq' | 'true_false' | 'fill_blank' | 'error_spotting' | 'classification';
+  questionText: string;
+  options: Array<{ optionKey: string; optionText: string }>;
+  classificationMeta?: {
+    categories: Array<{ key: string; label: string }>;
+    items: Array<{ key: string; text: string }>;
+  };
+}
+
+export interface MasarAttemptSummaryDto {
+  id: number;
+  sessionId: number;
+  sessionTitleAr: string;
+  windowId: number;
+  windowTitleAr: string;
+  academicYear: string;
+  term: MasarTerm;
+  testMode: MasarTestMode;
+  testModeLabelAr: string;
+  gradeLevel: number;
+  status: MasarAttemptStatus;
+  targetQuestionCount: number;
+  answeredCount: number;
+  correctCount: number;
+  currentScaleScore: number;
+  finalScaleScore: number | null;
+  sem: number;
+  percentileRank: number | null;
+  achievementBandLabelAr: string | null;
+  projectedGrowth: number | null;
+  observedGrowth: number | null;
+  rapidGuessCount: number;
+  rapidGuessFlag: boolean;
+  violationCount: number;
+  suspendCount: number;
+  suspendedReasonAr: string | null;
+  requireCamera: boolean;
+  requireFullscreen: boolean;
+  violationWarningLimit: number;
+  snapshotIntervalSec: number;
+  domainScores: Array<{
+    domainCode: MasarDomainCode;
+    labelAr: string;
+    score: number;
+    answered: number;
+    correct: number;
+  }>;
+  readySkills: Array<{
+    skillId: number;
+    skillCode: string;
+    skillTitle: string;
+    domainCode: string;
+    domainLabelAr: string;
+    priority: 'remediate' | 'ready_now' | 'enrich';
+    reasonAr: string;
+  }>;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface MasarStudentJoinResponseDto {
+  attempt: MasarAttemptSummaryDto;
+  currentQuestion: MasarServedQuestionDto | null;
+}
+
+export interface MasarAnalyticsDto {
+  organizationId: number;
+  summary: {
+    totalCompletedAttempts: number;
+    averageScaleScore: number;
+    averagePercentile: number;
+    averageGrowth: number | null;
+    rapidGuessRatePercent: number;
+    totalIntegrityAlerts: number;
+  };
+  termTrend: Array<{
+    windowId: number;
+    titleAr: string;
+    term: MasarTerm;
+    academicYear: string;
+    completedCount: number;
+    averageScore: number;
+  }>;
+  domainAverages: Array<{
+    domainCode: MasarDomainCode;
+    labelAr: string;
+    averageScore: number;
+    sampleCount: number;
+  }>;
+  quadrantPoints: Array<{
+    studentUserId: number;
+    studentName: string;
+    classroomName: string;
+    gradeLevel: number;
+    latestScore: number;
+    percentile: number;
+    growthDelta: number | null;
+    expectedGrowth: number;
+    quadrant:
+      | 'high_ach_high_growth'
+      | 'low_ach_high_growth'
+      | 'high_ach_low_growth'
+      | 'low_ach_low_growth';
+    rapidGuessFlag: boolean;
+    violationCount: number;
+  }>;
+}
+
+// ============================================================================
+// Phase 2: Empirical Bayesian-Rasch IRT Recalibration, School Benchmarks & A4 Reports
+// ============================================================================
+
+export type MasarCalibrationStatus =
+  | 'heuristic_only'
+  | 'preliminary'
+  | 'calibrated'
+  | 'flagged_drift'
+  | 'flagged_low_disc';
+
+export const MASAR_CALIBRATION_STATUS_META: Record<
+  MasarCalibrationStatus,
+  { labelAr: string; descriptionAr: string }
+> = {
+  heuristic_only: {
+    labelAr: 'معايرة ابتدائية',
+    descriptionAr: 'أقل من 5 استجابات فعلية — يعتمد على المعايرة التربوية الأولية.',
+  },
+  preliminary: {
+    labelAr: 'معايرة أولية (قيد التراكم)',
+    descriptionAr: 'بين 5 و19 استجابة — دمج تدريجي بين المعايرة الأولية والبيانات الفعلية.',
+  },
+  calibrated: {
+    labelAr: 'معاير إحصائيًا بدقة',
+    descriptionAr: '20+ استجابة فعلية بمؤشر تمييز سليم وانضباط صعوبة موثوق.',
+  },
+  flagged_drift: {
+    labelAr: 'انحراف صعوبة ملحوظ',
+    descriptionAr: 'الصعوبة الفعلية تنحرف بأكثر من 14 نقطة عن التصنيف الابتدائي — يُنصح بمراجعته.',
+  },
+  flagged_low_disc: {
+    labelAr: 'تمييز ضعيف (مراجعة مطلوبة)',
+    descriptionAr: 'مؤشر التمييز منخفض أو سالب — قد يحتاج صياغة أو مراجعة مفتاح الإجابة.',
+  },
+};
+
+/**
+ * Bayesian MAP-Rasch 1PL item difficulty estimator on the 140..260 Masar scale.
+ * Combines accumulated student responses (thetaBefore, isCorrect) with a gentle
+ * Gaussian prior centered on the heuristic scale so small samples stay stable.
+ */
+export function computeEmpiricalMasarItemCalibration(params: {
+  heuristicScale: number;
+  observations: Array<{ theta: number; isCorrect: boolean }>;
+}): {
+  heuristicScale: number;
+  empiricalScale: number;
+  effectiveScale: number;
+  exposureCount: number;
+  correctCount: number;
+  pValuePct: number;
+  meanThetaCorrect: number | null;
+  meanThetaIncorrect: number | null;
+  discriminationIndex: number;
+  driftPoints: number;
+  calibrationStatus: MasarCalibrationStatus;
+} {
+  const n = params.observations.length;
+  const hScale = Math.max(MASAR_SCALE_MIN, Math.min(MASAR_SCALE_MAX, Math.round(params.heuristicScale)));
+
+  if (n === 0) {
+    return {
+      heuristicScale: hScale,
+      empiricalScale: hScale,
+      effectiveScale: hScale,
+      exposureCount: 0,
+      correctCount: 0,
+      pValuePct: 50,
+      meanThetaCorrect: null,
+      meanThetaIncorrect: null,
+      discriminationIndex: 0,
+      driftPoints: 0,
+      calibrationStatus: 'heuristic_only',
+    };
+  }
+
+  let correctCount = 0;
+  let sumThetaCorrect = 0;
+  let sumThetaIncorrect = 0;
+
+  for (const obs of params.observations) {
+    if (obs.isCorrect) {
+      correctCount += 1;
+      sumThetaCorrect += obs.theta;
+    } else {
+      sumThetaIncorrect += obs.theta;
+    }
+  }
+
+  const incorrectCount = n - correctCount;
+  const pValuePct = Math.round((correctCount / n) * 100);
+  const meanThetaCorrect = correctCount > 0 ? Math.round(sumThetaCorrect / correctCount) : null;
+  const meanThetaIncorrect = incorrectCount > 0 ? Math.round(sumThetaIncorrect / incorrectCount) : null;
+
+  // Point-biserial proxy in hundredths (-100..+100)
+  const discriminationIndex =
+    meanThetaCorrect !== null && meanThetaIncorrect !== null
+      ? Math.max(-100, Math.min(100, Math.round(((meanThetaCorrect - meanThetaIncorrect) / 25) * 100)))
+      : 0;
+
+  // Newton-Raphson MAP estimation for Rasch difficulty b (scale factor S = 14)
+  // Prior: b ~ N(hScale, priorSd^2 = 18^2)
+  const S = 14;
+  const priorVar = 18 * 18;
+  let b = hScale;
+  for (let iter = 0; iter < 8; iter += 1) {
+    let grad = -(b - hScale) / priorVar;
+    let hess = -1 / priorVar;
+
+    for (const obs of params.observations) {
+      const p = masarRaschProbability(obs.theta, b);
+      // d/db [y ln p + (1-y) ln(1-p)] = (p - y) / S
+      grad += (p - (obs.isCorrect ? 1 : 0)) / S;
+      hess -= (p * (1 - p)) / (S * S);
+    }
+
+    if (Math.abs(hess) < 1e-8) break;
+    const step = grad / hess; // hess < 0 -> subtract step moves toward max
+    const nextB = Math.max(MASAR_SCALE_MIN, Math.min(MASAR_SCALE_MAX, b - step));
+    if (Math.abs(nextB - b) < 0.05) {
+      b = nextB;
+      break;
+    }
+    b = nextB;
+  }
+
+  const empiricalScale = Math.max(MASAR_SCALE_MIN, Math.min(MASAR_SCALE_MAX, Math.round(b)));
+  const credibilityWeight = Math.min(1, n / 30);
+  const effectiveScale = Math.max(
+    MASAR_SCALE_MIN,
+    Math.min(MASAR_SCALE_MAX, Math.round(hScale * (1 - credibilityWeight) + empiricalScale * credibilityWeight))
+  );
+  const driftPoints = empiricalScale - hScale;
+
+  let calibrationStatus: MasarCalibrationStatus = 'heuristic_only';
+  if (n < 5) {
+    calibrationStatus = 'heuristic_only';
+  } else if (n >= 20 && meanThetaCorrect !== null && meanThetaIncorrect !== null && discriminationIndex < 5) {
+    calibrationStatus = 'flagged_low_disc';
+  } else if (n >= 10 && Math.abs(driftPoints) >= 14) {
+    calibrationStatus = 'flagged_drift';
+  } else if (n >= 20) {
+    calibrationStatus = 'calibrated';
+  } else {
+    calibrationStatus = 'preliminary';
+  }
+
+  return {
+    heuristicScale: hScale,
+    empiricalScale,
+    effectiveScale,
+    exposureCount: n,
+    correctCount,
+    pValuePct,
+    meanThetaCorrect,
+    meanThetaIncorrect,
+    discriminationIndex,
+    driftPoints,
+    calibrationStatus,
+  };
+}
+
+export interface MasarItemCalibrationRowDto {
+  questionId: number;
+  questionPreview: string;
+  questionType: string;
+  gradeBand: string;
+  difficultyLevel: number;
+  domainCode: MasarDomainCode;
+  domainLabelAr: string;
+  skillTitle: string;
+  heuristicScale: number;
+  empiricalScale: number;
+  effectiveScale: number;
+  exposureCount: number;
+  correctCount: number;
+  pValuePct: number;
+  discriminationIndex: number;
+  driftPoints: number;
+  calibrationStatus: MasarCalibrationStatus;
+  calibrationStatusLabelAr: string;
+  lastCalibratedAt: string;
+}
+
+export interface MasarCalibrationOverviewDto {
+  summary: {
+    totalObjectiveBankQuestions: number;
+    trackedItemsCount: number;
+    calibratedItemsCount: number;
+    preliminaryItemsCount: number;
+    flaggedDriftCount: number;
+    flaggedLowDiscCount: number;
+    totalValidResponses: number;
+    avgAbsDriftPoints: number;
+    lastBatchRunAt: string | null;
+  };
+  items: MasarItemCalibrationRowDto[];
+}
+
+export interface MasarSchoolBenchmarkRowDto {
+  organizationId: number;
+  organizationName: string;
+  schoolCode: string;
+  city: string | null;
+  platformEnabled: boolean;
+  schoolEnabled: boolean;
+  completedAttempts: number;
+  distinctStudents: number;
+  averageScaleScore: number;
+  averagePercentile: number;
+  averageGrowth: number | null;
+  rapidGuessRatePercent: number;
+  avgViolationsPerAttempt: number;
+  domainAverages: Record<MasarDomainCode, number>;
+  rankOrder: number;
+}
+
+export interface MasarCrossSchoolBenchmarkDto {
+  termFilter: MasarTerm | 'all';
+  platformSummary: {
+    participatingSchoolsCount: number;
+    totalCompletedAttempts: number;
+    platformAverageScaleScore: number;
+    platformAveragePercentile: number;
+    platformAverageGrowth: number | null;
+    platformRapidGuessRatePercent: number;
+    platformDomainAverages: Record<MasarDomainCode, number>;
+  };
+  schools: MasarSchoolBenchmarkRowDto[];
+}
+
+export interface MasarOrgPlatformComparisonDto {
+  organizationId: number;
+  organizationName: string;
+  termFilter: MasarTerm | 'all';
+  schoolCompletedAttempts: number;
+  schoolAverageScore: number;
+  platformAverageScore: number;
+  scoreDeltaVsPlatform: number;
+  schoolAveragePercentile: number;
+  platformAveragePercentile: number;
+  schoolAverageGrowth: number | null;
+  platformAverageGrowth: number | null;
+  participatingSchoolsCount: number;
+  domainComparison: Array<{
+    domainCode: MasarDomainCode;
+    labelAr: string;
+    schoolScore: number;
+    platformScore: number;
+    delta: number;
+  }>;
+}
+
+export interface MasarParentChildReportDto {
+  studentProfileId: number;
+  studentUserId: number;
+  studentName: string;
+  gradeLevel: number;
+  classroomName: string | null;
+  latestCompletedAttempt: MasarAttemptSummaryDto | null;
+  completedHistory: MasarAttemptSummaryDto[];
+}
+
+export interface MasarPrintableStudentReportDto {
+  generatedAt: string;
+  organizationName: string;
+  schoolCode: string;
+  city: string | null;
+  studentName: string;
+  studentEmail: string;
+  gradeLevel: number;
+  classroomName: string;
+  teacherName: string;
+  gradeNormMean: number;
+  expectedAnnualGrowth: number;
+  attempt: MasarAttemptSummaryDto;
+  longitudinalHistory: Array<{
+    attemptId: number;
+    windowTitleAr: string;
+    term: MasarTerm;
+    academicYear: string;
+    finalScaleScore: number;
+    percentileRank: number | null;
+    completedAt: string | null;
+  }>;
+}
+

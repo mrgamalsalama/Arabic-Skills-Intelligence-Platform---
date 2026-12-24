@@ -52,6 +52,7 @@ import { growthAndExamsRouter } from './growthAndExamsRoutes.ts';
 import { stage1Router } from './stage1Routes.ts';
 import { stage2Router } from './stage2Routes.ts';
 import { stage3Router } from './stage3Routes.ts';
+import { masarOrgRouter, masarSuperAdminRouter } from './masarRoutes.ts';
 import {
   ALL_ROLES,
   ORG_ROLES,
@@ -76,9 +77,11 @@ apiRouter.use('/mastery-suite', competitiveRouter);
 apiRouter.use('/stage1', stage1Router);
 apiRouter.use('/stage2', stage2Router);
 apiRouter.use('/stage3', stage3Router);
+apiRouter.use('/masar/super-admin', masarSuperAdminRouter);
 apiRouter.use('/organizations/:orgId', teacherRouter);
 apiRouter.use('/organizations/:orgId', reportsRouter);
 apiRouter.use('/organizations/:orgId', growthAndExamsRouter);
+apiRouter.use('/organizations/:orgId/masar', masarOrgRouter);
 apiRouter.use(phase8Router);
 
 apiRouter.get('/health', (_req, res) => {

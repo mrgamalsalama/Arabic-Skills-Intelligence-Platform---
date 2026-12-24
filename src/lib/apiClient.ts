@@ -27,6 +27,31 @@ import type {
 } from '../shared/growthAndExams.ts';
 import type { RawSkillImportRow } from '../shared/skillsGraph.ts';
 import type {
+  MasarAnalyticsDto,
+  MasarAttemptStatus,
+  MasarAttemptSummaryDto,
+  MasarCalibrationOverviewDto,
+  MasarCalibrationStatus,
+  MasarCrossSchoolBenchmarkDto,
+  MasarDomainCode,
+  MasarIntegrityEventType,
+  MasarLiveSessionDetailDto,
+  MasarOrgConfigDto,
+  MasarOrgPlatformComparisonDto,
+  MasarParentChildReportDto,
+  MasarPrintableStudentReportDto,
+  MasarProctorSessionDto,
+  MasarServedQuestionDto,
+  MasarSessionStatus,
+  MasarSnapshotDto,
+  MasarStudentJoinResponseDto,
+  MasarSuperAdminOrgRowDto,
+  MasarTerm,
+  MasarTestMode,
+  MasarWindowDto,
+  MasarWindowStatus,
+} from '../shared/masar.ts';
+import type {
   AdminSecurityStatusDto,
   AiFeedbackItemDto,
   AiFeedbackListResponseDto,
@@ -1585,6 +1610,308 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify(input),
     }),
+
+  // ============================================================
+  // Masar Adaptive Growth Assessment & Secure Proctoring
+  // ============================================================
+  listMasarSuperAdminOrgs: () =>
+    apiRequest<{ organizations: MasarSuperAdminOrgRowDto[] }>(
+      '/api/masar/super-admin/organizations'
+    ),
+
+  setMasarPlatformEnabled: (orgId: number, enabled: boolean) =>
+    apiRequest<{ config: MasarOrgConfigDto }>(
+      `/api/masar/super-admin/organizations/${orgId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      }
+    ),
+
+  getMasarOrgConfig: (orgId: number) =>
+    apiRequest<{ config: MasarOrgConfigDto }>(`/api/organizations/${orgId}/masar/config`),
+
+  updateMasarSchoolConfig: (
+    orgId: number,
+    input: {
+      schoolEnabled?: boolean;
+      defaultQuestionCount?: number;
+      defaultTestMode?: MasarTestMode;
+      violationWarningLimit?: number;
+      requireCamera?: boolean;
+      snapshotIntervalSec?: number;
+      requireFullscreen?: boolean;
+    }
+  ) =>
+    apiRequest<{ config: MasarOrgConfigDto }>(`/api/organizations/${orgId}/masar/config`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+
+  listMasarWindows: (orgId: number) =>
+    apiRequest<{ windows: MasarWindowDto[] }>(`/api/organizations/${orgId}/masar/windows`),
+
+  upsertMasarWindow: (
+    orgId: number,
+    input: {
+      academicYear: string;
+      term: MasarTerm;
+      titleAr?: string;
+      status: MasarWindowStatus;
+    }
+  ) =>
+    apiRequest<{ window: MasarWindowDto }>(`/api/organizations/${orgId}/masar/windows`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  listMasarSessions: (orgId: number) =>
+    apiRequest<{ sessions: MasarProctorSessionDto[] }>(
+      `/api/organizations/${orgId}/masar/sessions`
+    ),
+
+  createMasarSession: (
+    orgId: number,
+    input: {
+      windowId: number;
+      classroomId: number;
+      titleAr?: string;
+      testMode?: MasarTestMode;
+      targetQuestionCount?: number;
+      customPasscode?: string;
+    }
+  ) =>
+    apiRequest<{ session: MasarProctorSessionDto }>(
+      `/api/organizations/${orgId}/masar/sessions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  updateMasarSessionPasscode: (
+    orgId: number,
+    sessionId: number,
+    input: { customPasscode?: string; rotateRandom?: boolean }
+  ) =>
+    apiRequest<{ session: MasarProctorSessionDto }>(
+      `/api/organizations/${orgId}/masar/sessions/${sessionId}/passcode`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  updateMasarSessionStatus: (
+    orgId: number,
+    sessionId: number,
+    status: MasarSessionStatus
+  ) =>
+    apiRequest<{ session: MasarProctorSessionDto }>(
+      `/api/organizations/${orgId}/masar/sessions/${sessionId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      }
+    ),
+
+  getMasarLiveSession: (orgId: number, sessionId: number) =>
+    apiRequest<MasarLiveSessionDetailDto>(
+      `/api/organizations/${orgId}/masar/sessions/${sessionId}/live`
+    ),
+
+  listMasarAttemptSnapshots: (orgId: number, attemptId: number) =>
+    apiRequest<{ snapshots: MasarSnapshotDto[] }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/snapshots`
+    ),
+
+  decideMasarAttempt: (
+    orgId: number,
+    attemptId: number,
+    input: { action: 'resume' | 'terminate'; noteAr?: string }
+  ) =>
+    apiRequest<{ attemptId: number; status: MasarAttemptStatus }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/decision`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  getMasarStudentWorkspace: (orgId: number, preview = false) =>
+    apiRequest<{
+      sessions: MasarProctorSessionDto[];
+      myAttemptsBySession: Record<
+        number,
+        { attemptId: number; status: MasarAttemptStatus; finalScaleScore: number | null }
+      >;
+      history: MasarAttemptSummaryDto[];
+    }>(`/api/organizations/${orgId}/masar/student/sessions${preview ? '?preview=1' : ''}`),
+
+  joinMasarSession: (
+    orgId: number,
+    sessionId: number,
+    input: { passcode: string; previewMode?: boolean }
+  ) =>
+    apiRequest<MasarStudentJoinResponseDto>(
+      `/api/organizations/${orgId}/masar/sessions/${sessionId}/join`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  completeMasarPreflight: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      cameraVerified: boolean;
+      fullscreenActive: boolean;
+      consentAccepted: boolean;
+      entrySnapshotDataUrl?: string;
+      brightnessScore?: number;
+    }
+  ) =>
+    apiRequest<MasarStudentJoinResponseDto>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/preflight`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    ),
+
+  submitMasarAnswer: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      attemptItemId: number;
+      submittedAnswer: Record<string, unknown>;
+      responseTimeMs: number;
+    }
+  ) =>
+    apiRequest<{
+      completed: boolean;
+      attempt: MasarAttemptSummaryDto;
+      nextQuestion: MasarServedQuestionDto | null;
+    }>(`/api/organizations/${orgId}/masar/attempts/${attemptId}/answer`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  reportMasarIntegrityEvent: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      eventType: Exclude<
+        MasarIntegrityEventType,
+        'rapid_guessing_alert' | 'auto_suspended' | 'teacher_resumed' | 'teacher_terminated'
+      >;
+      detailAr?: string;
+      snapshotDataUrl?: string;
+      brightnessScore?: number;
+    }
+  ) =>
+    apiRequest<{
+      violationCount: number;
+      warningsRemaining: number;
+      suspended: boolean;
+      suspendedReasonAr: string | null;
+      attemptStatus: MasarAttemptStatus;
+    }>(`/api/organizations/${orgId}/masar/attempts/${attemptId}/integrity`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  sendMasarHeartbeat: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      cameraActive: boolean;
+      fullscreenActive: boolean;
+      snapshotDataUrl?: string;
+      triggerType?: 'entry' | 'periodic' | 'violation';
+      brightnessScore?: number;
+      isDarkFrame?: boolean;
+    }
+  ) =>
+    apiRequest<{
+      status: MasarAttemptStatus;
+      suspendedReasonAr: string | null;
+      violationCount: number;
+      currentQuestion: MasarServedQuestionDto | null;
+    }>(`/api/organizations/${orgId}/masar/attempts/${attemptId}/heartbeat`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getMasarAnalytics: (
+    orgId: number,
+    params?: { classroomId?: number | null; windowId?: number | null }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.classroomId) qs.set('classroomId', String(params.classroomId));
+    if (params?.windowId) qs.set('windowId', String(params.windowId));
+    const q = qs.toString();
+    return apiRequest<{ analytics: MasarAnalyticsDto }>(
+      `/api/organizations/${orgId}/masar/analytics${q ? `?${q}` : ''}`
+    );
+  },
+
+  // Phase 2: Cross-School Benchmarking, Empirical IRT Recalibration, Parent & A4 Reports
+  getMasarCrossSchoolBenchmarks: (term: MasarTerm | 'all' = 'all') =>
+    apiRequest<{ benchmarks: MasarCrossSchoolBenchmarkDto }>(
+      `/api/masar/super-admin/benchmarks?term=${encodeURIComponent(term)}`
+    ),
+
+  getMasarCalibrationOverview: (params?: {
+    status?: MasarCalibrationStatus | 'all';
+    domain?: MasarDomainCode | 'all';
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.domain) qs.set('domain', params.domain);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString();
+    return apiRequest<{ overview: MasarCalibrationOverviewDto }>(
+      `/api/masar/super-admin/calibrations${q ? `?${q}` : ''}`
+    );
+  },
+
+  recalibrateMasarItemBank: () =>
+    apiRequest<{
+      result: {
+        processedQuestions: number;
+        newlyCalibratedCount: number;
+        preliminaryCount: number;
+        flaggedDriftCount: number;
+        flaggedLowDiscCount: number;
+        totalValidResponses: number;
+        avgAbsDriftPoints: number;
+        executedAt: string;
+      };
+    }>('/api/masar/super-admin/calibrations/recalibrate', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getMasarSchoolPlatformComparison: (orgId: number, term: MasarTerm | 'all' = 'all') =>
+    apiRequest<{ comparison: MasarOrgPlatformComparisonDto | null }>(
+      `/api/organizations/${orgId}/masar/benchmark-comparison?term=${encodeURIComponent(term)}`
+    ),
+
+  getMasarParentReports: (orgId: number) =>
+    apiRequest<{
+      organizationName: string;
+      schoolCode: string;
+      city: string | null;
+      children: MasarParentChildReportDto[];
+    }>(`/api/organizations/${orgId}/masar/parent/reports`),
+
+  getMasarPrintableStudentReport: (orgId: number, attemptId: number) =>
+    apiRequest<{ report: MasarPrintableStudentReportDto }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/printable-report`
+    ),
 };
 
 export interface DiagnosticSkillResultClientDto {
