@@ -220,20 +220,206 @@ export function mapSubjectToMasarDomain(subjectCode: string): MasarDomainCode {
   return 'writing_comm';
 }
 
+export const MASAR_GRADE_LABELS_AR: Record<number, string> = {
+  1: 'الأول الابتدائي',
+  2: 'الثاني الابتدائي',
+  3: 'الثالث الابتدائي',
+  4: 'الرابع الابتدائي',
+  5: 'الخامس الابتدائي',
+  6: 'السادس الابتدائي',
+  7: 'الأول المتوسط (السابع)',
+  8: 'الثاني المتوسط (الثامن)',
+  9: 'الثالث المتوسط (التاسع)',
+  10: 'الأول الثانوي (العاشر)',
+  11: 'الثاني الثانوي (الحادي عشر)',
+  12: 'الثالث الثانوي (الثاني عشر)',
+};
+
+export function formatMasarGradeAr(gradeLevel: number): string {
+  const g = Math.max(1, Math.min(12, Math.round(gradeLevel || 4)));
+  return `الصف ${MASAR_GRADE_LABELS_AR[g] ?? g}`;
+}
+
+export interface MasarGradeEnvelope {
+  gradeLevel: number;
+  /** Primary developmental bands that strictly match the student's age stage */
+  primaryGradeBands: string[];
+  /** Absolute maximum set of grade bands allowed even under adaptive stretch */
+  hardAllowedGradeBands: string[];
+  /** Preferred max skill.min_grade for Tier 1 (strict age match) */
+  strictMaxSkillMinGrade: number;
+  /** Hard ceiling on skill.min_grade (never exceeded) */
+  hardMaxSkillMinGrade: number;
+  /** Preferred min skill.max_grade so questions remain relevant to student's stage */
+  minSkillMaxGrade: number;
+  /** Soft upper preference for skill.max_grade (penalizes wide secondary-reaching skills for elementary students) */
+  preferredMaxSkillMaxGrade: number;
+  /** Subject codes excluded for this age stage (e.g. Rhetoric RH for elementary) */
+  excludedSubjectCodes: string[];
+  /** Soft prompt character length target for age-appropriate readability */
+  preferredMaxPromptChars: number;
+  /** Whether student is genuinely excelling well above grade spring norm to unlock +1 grade stretch */
+  allowUpwardStretch: boolean;
+}
+
+/**
+ * Developmental Age-Appropriateness Guardrail (MAP-style Content Envelope):
+ * Guarantees that adaptive difficulty adjustments NEVER jump into developmentally
+ * inappropriate age stages (e.g., Grade 4 never receives Middle/High School items).
+ */
+export function getMasarGradeEnvelope(
+  gradeLevel: number,
+  currentTheta: number
+): MasarGradeEnvelope {
+  const g = Math.max(1, Math.min(12, Math.round(gradeLevel || 4)));
+  const norm = MASAR_GRADE_NORMS[g];
+  // Only allow +1 grade skill stretch when student's estimated ability clearly exceeds spring norm + 10
+  const allowUpwardStretch = currentTheta >= norm.springMean + 10;
+
+  if (g <= 2) {
+    return {
+      gradeLevel: g,
+      primaryGradeBands: ['1-3'],
+      hardAllowedGradeBands: ['1-3'],
+      strictMaxSkillMinGrade: g,
+      hardMaxSkillMinGrade: g + 1,
+      minSkillMaxGrade: g,
+      preferredMaxSkillMaxGrade: 5,
+      excludedSubjectCodes: ['RH', 'MO'],
+      preferredMaxPromptChars: 210,
+      allowUpwardStretch: false,
+    };
+  }
+
+  if (g === 3) {
+    return {
+      gradeLevel: 3,
+      primaryGradeBands: ['1-3'],
+      hardAllowedGradeBands: allowUpwardStretch ? ['1-3', '4-6'] : ['1-3'],
+      strictMaxSkillMinGrade: 3,
+      hardMaxSkillMinGrade: allowUpwardStretch ? 4 : 3,
+      minSkillMaxGrade: 3,
+      preferredMaxSkillMaxGrade: 6,
+      excludedSubjectCodes: ['RH', 'MO'],
+      preferredMaxPromptChars: 250,
+      allowUpwardStretch,
+    };
+  }
+
+  if (g === 4) {
+    // Grade 4 is the entry year of the 4-6 band: include 1-3 for warm-up/lower floor
+    // and 4-6 strictly capped at minGrade <= 4 (NEVER 7-9 or 10-12!)
+    return {
+      gradeLevel: 4,
+      primaryGradeBands: currentTheta <= 186 ? ['1-3', '4-6'] : ['4-6', '1-3'],
+      hardAllowedGradeBands: ['1-3', '4-6'],
+      strictMaxSkillMinGrade: 4,
+      hardMaxSkillMinGrade: allowUpwardStretch ? 5 : 4,
+      minSkillMaxGrade: 3,
+      preferredMaxSkillMaxGrade: 7,
+      excludedSubjectCodes: ['RH', 'MO'],
+      preferredMaxPromptChars: 290,
+      allowUpwardStretch,
+    };
+  }
+
+  if (g === 5) {
+    return {
+      gradeLevel: 5,
+      primaryGradeBands: ['4-6'],
+      hardAllowedGradeBands: ['1-3', '4-6'],
+      strictMaxSkillMinGrade: 5,
+      hardMaxSkillMinGrade: allowUpwardStretch ? 6 : 5,
+      minSkillMaxGrade: 4,
+      preferredMaxSkillMaxGrade: 8,
+      excludedSubjectCodes: ['RH'],
+      preferredMaxPromptChars: 340,
+      allowUpwardStretch,
+    };
+  }
+
+  if (g === 6) {
+    return {
+      gradeLevel: 6,
+      primaryGradeBands: ['4-6'],
+      hardAllowedGradeBands: allowUpwardStretch ? ['4-6', '7-9'] : ['1-3', '4-6'],
+      strictMaxSkillMinGrade: 6,
+      hardMaxSkillMinGrade: allowUpwardStretch ? 7 : 6,
+      minSkillMaxGrade: 5,
+      preferredMaxSkillMaxGrade: 9,
+      excludedSubjectCodes: allowUpwardStretch ? [] : ['RH'],
+      preferredMaxPromptChars: 390,
+      allowUpwardStretch,
+    };
+  }
+
+  if (g <= 8) {
+    return {
+      gradeLevel: g,
+      primaryGradeBands: ['7-9'],
+      hardAllowedGradeBands: ['4-6', '7-9'],
+      strictMaxSkillMinGrade: g,
+      hardMaxSkillMinGrade: allowUpwardStretch ? g + 1 : g,
+      minSkillMaxGrade: g,
+      preferredMaxSkillMaxGrade: 11,
+      excludedSubjectCodes: [],
+      preferredMaxPromptChars: 520,
+      allowUpwardStretch,
+    };
+  }
+
+  if (g === 9) {
+    return {
+      gradeLevel: 9,
+      primaryGradeBands: ['7-9'],
+      hardAllowedGradeBands: allowUpwardStretch ? ['4-6', '7-9', '10-12'] : ['4-6', '7-9'],
+      strictMaxSkillMinGrade: 9,
+      hardMaxSkillMinGrade: allowUpwardStretch ? 10 : 9,
+      minSkillMaxGrade: 8,
+      preferredMaxSkillMaxGrade: 12,
+      excludedSubjectCodes: [],
+      preferredMaxPromptChars: 600,
+      allowUpwardStretch,
+    };
+  }
+
+  // Grades 10-12 (High School)
+  return {
+    gradeLevel: g,
+    primaryGradeBands: ['10-12'],
+    hardAllowedGradeBands: ['7-9', '10-12'],
+    strictMaxSkillMinGrade: g,
+    hardMaxSkillMinGrade: 12,
+    minSkillMaxGrade: Math.max(8, g - 2),
+    preferredMaxSkillMaxGrade: 12,
+    excludedSubjectCodes: [],
+    preferredMaxPromptChars: 900,
+    allowUpwardStretch,
+  };
+}
+
 /**
  * Deterministic initial IRT item difficulty calibration on the 140..260 Masar scale
- * computed from (gradeBand x difficultyLevel 1..4 x questionType).
+ * computed from (gradeBand x skillMinGrade/skillMaxGrade x difficultyLevel 1..4 x questionType).
  */
 export function calibrateQuestionMasarScale(params: {
   gradeBand: string;
   difficultyLevel: number;
   questionType: string;
+  skillMinGrade?: number | null;
+  skillMaxGrade?: number | null;
 }): number {
   const bandBase: Record<string, number> = {
-    '1-3': 162,
+    '1-3': 164,
     '4-6': 192,
     '7-9': 216,
     '10-12': 236,
+  };
+  const bandMidGrade: Record<string, number> = {
+    '1-3': 2,
+    '4-6': 5,
+    '7-9': 8,
+    '10-12': 11,
   };
   const base = bandBase[params.gradeBand] ?? 192;
   const diff = Math.max(1, Math.min(5, Math.round(params.difficultyLevel || 2)));
@@ -247,7 +433,95 @@ export function calibrateQuestionMasarScale(params: {
     error_spotting: 5,
   };
   const typeOffset = typeOffsetMap[params.questionType] ?? 0;
-  return Math.max(MASAR_SCALE_MIN, Math.min(MASAR_SCALE_MAX, Math.round(base + diffOffset + typeOffset)));
+
+  // Fine-tune within the 3-grade band using the skill's actual developmental span
+  let skillGradeOffset = 0;
+  if (
+    typeof params.skillMinGrade === 'number' &&
+    typeof params.skillMaxGrade === 'number'
+  ) {
+    const mid = bandMidGrade[params.gradeBand] ?? 5;
+    const clampedSkillCenter = Math.max(
+      1,
+      Math.min(12, params.skillMinGrade * 0.6 + params.skillMaxGrade * 0.4)
+    );
+    // Each grade step inside a band shifts heuristic scale by ~3 points (clamped -9..+9)
+    skillGradeOffset = Math.max(-9, Math.min(9, Math.round((clampedSkillCenter - mid) * 3)));
+  }
+
+  return Math.max(
+    MASAR_SCALE_MIN,
+    Math.min(MASAR_SCALE_MAX, Math.round(base + diffOffset + typeOffset + skillGradeOffset))
+  );
+}
+
+/**
+ * Composite pedagogical fit distance (lower is better) for selecting the optimal
+ * age-appropriate CAT item for a student at `gradeLevel` and `targetTheta`.
+ */
+export function scoreMasarCandidateFit(params: {
+  calibratedScale: number;
+  targetTheta: number;
+  studentGrade: number;
+  itemOrder: number;
+  gradeBand: string;
+  difficultyLevel: number;
+  questionType: string;
+  skillMinGrade: number;
+  skillMaxGrade: number;
+  promptLength: number;
+  envelope: MasarGradeEnvelope;
+  isFlaggedLowDisc: boolean;
+}): number {
+  let penalty = Math.abs(params.calibratedScale - params.targetTheta);
+
+  // 1. Strong preference for primary developmental grade band
+  if (!params.envelope.primaryGradeBands.includes(params.gradeBand)) {
+    penalty += 14;
+  }
+
+  // 2. Penalize skills introduced above the student's grade
+  if (params.skillMinGrade > params.studentGrade) {
+    penalty += (params.skillMinGrade - params.studentGrade) * 18;
+  }
+
+  // 3. For elementary students (Grades 1..6), strongly prefer skills whose curriculum span
+  // is centered near the student's age rather than broad secondary-reaching skills (e.g. 4..10)
+  if (params.studentGrade <= 6) {
+    if (params.skillMaxGrade > params.envelope.preferredMaxSkillMaxGrade) {
+      penalty += (params.skillMaxGrade - params.envelope.preferredMaxSkillMaxGrade) * 4;
+    }
+    const skillMid = (params.skillMinGrade + params.skillMaxGrade) / 2;
+    const midOvershoot = Math.max(0, skillMid - (params.studentGrade + 1));
+    penalty += midOvershoot * 3.5;
+
+    // Gentle readability preference for concise, child-friendly Arabic stems
+    if (params.promptLength > params.envelope.preferredMaxPromptChars) {
+      const extraChars = params.promptLength - params.envelope.preferredMaxPromptChars;
+      penalty += Math.min(18, Math.round(extraChars / 22));
+    }
+
+    // For Grades 1..4, avoid hardest difficulty level 3-4 unless student already proved high ability
+    const norm = MASAR_GRADE_NORMS[params.studentGrade];
+    if (params.studentGrade <= 4 && params.difficultyLevel >= 3 && params.targetTheta < norm.springMean + 6) {
+      penalty += (params.difficultyLevel - 2) * 10;
+    }
+  }
+
+  // 4. Warm-up anchoring on first 3 items: prefer crisp MCQ / True-False at difficulty 1-2
+  if (params.itemOrder <= 3) {
+    if (params.difficultyLevel >= 3) penalty += 12;
+    if (params.questionType === 'classification' || params.questionType === 'error_spotting') {
+      penalty += 6;
+    }
+  }
+
+  // 5. Deprioritize items flagged empirically for low discrimination
+  if (params.isFlaggedLowDisc) {
+    penalty += 25;
+  }
+
+  return Number(penalty.toFixed(2));
 }
 
 /**

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   auditLogs,
@@ -34,7 +34,9 @@ import {
   classifyMasarAchievementBand,
   computeMasarPercentile,
   getGradeNorm,
+  getMasarGradeEnvelope,
   mapSubjectToMasarDomain,
+  scoreMasarCandidateFit,
   updateMasarAbilityEstimate,
   type MasarAnalyticsDto,
   type MasarAttemptStatus,
@@ -1358,6 +1360,12 @@ async function selectOrGetCurrentMasarQuestion(
   const targetDomain = sortedDomains[0];
   const targetSubjects = MASAR_DOMAIN_META[targetDomain].subjectCodes;
 
+  // Developmental Age-Appropriateness Envelope (MAP-style Content Guardrail)
+  const studentGrade = Math.max(1, Math.min(12, attemptRow.gradeLevel || 4));
+  const nextOrder = existingItems.length + 1;
+  const envelope = getMasarGradeEnvelope(studentGrade, attemptRow.currentScaleScore);
+  const excludedSubjects = new Set(envelope.excludedSubjectCodes);
+
   // Exclude all questionIds already seen by this student across attempts in this org
   const priorSeenRows = await db
     .select({ questionId: masarAttemptItems.questionId })
@@ -1372,45 +1380,26 @@ async function selectOrGetCurrentMasarQuestion(
   const seenSet = new Set(priorSeenRows.map((r) => r.questionId));
   for (const it of existingItems) seenSet.add(it.questionId);
 
-  // Pull candidate published & approved objective questions in target domain subjects
-  const subjectRows = await db
-    .select({ id: subjects.id, code: subjects.code })
-    .from(subjects)
-    .where(inArray(subjects.code, targetSubjects));
-  const targetSubjectIds = subjectRows.map((s) => s.id);
+  const filterAllowedSubjectCodes = (codes: string[]) =>
+    codes.filter((code) => !excludedSubjects.has(code));
 
-  let candidates = await db
-    .select({
-      id: questions.id,
-      skillId: questions.skillId,
-      questionType: questions.questionType,
-      difficultyLevel: questions.difficultyLevel,
-      gradeBand: questions.gradeBand,
-      subjectCode: subjects.code,
-    })
-    .from(questions)
-    .innerJoin(skills, eq(skills.id, questions.skillId))
-    .innerJoin(subjects, eq(subjects.id, skills.subjectId))
-    .where(
-      and(
-        eq(questions.reviewStatus, 'approved'),
-        eq(questions.publishStatus, 'published'),
-        inArray(questions.questionType, [...MASAR_OBJECTIVE_TYPES]),
-        targetSubjectIds.length > 0 ? inArray(skills.subjectId, targetSubjectIds) : sql`TRUE`
-      )
-    );
-
-  let unseen = candidates.filter((c) => !seenSet.has(c.id));
-  // Fallback across all mode domains if a specific domain pool were exhausted
-  if (unseen.length === 0) {
-    const allDomainSubjects = modeMeta.domains.flatMap((d) => MASAR_DOMAIN_META[d].subjectCodes);
-    candidates = await db
+  const queryAgeFilteredPool = async (opts: {
+    subjectCodes: string[];
+    gradeBands: string[];
+    maxSkillMinGrade: number;
+    minSkillMaxGrade: number;
+  }) => {
+    if (opts.subjectCodes.length === 0 || opts.gradeBands.length === 0) return [];
+    const rows = await db
       .select({
         id: questions.id,
         skillId: questions.skillId,
         questionType: questions.questionType,
         difficultyLevel: questions.difficultyLevel,
         gradeBand: questions.gradeBand,
+        promptLength: sql<number>`char_length(${questions.questionText})`.as('prompt_length'),
+        skillMinGrade: skills.minGrade,
+        skillMaxGrade: skills.maxGrade,
         subjectCode: subjects.code,
       })
       .from(questions)
@@ -1421,10 +1410,58 @@ async function selectOrGetCurrentMasarQuestion(
           eq(questions.reviewStatus, 'approved'),
           eq(questions.publishStatus, 'published'),
           inArray(questions.questionType, [...MASAR_OBJECTIVE_TYPES]),
-          inArray(subjects.code, allDomainSubjects)
+          inArray(subjects.code, opts.subjectCodes),
+          inArray(questions.gradeBand, opts.gradeBands),
+          lte(skills.minGrade, opts.maxSkillMinGrade),
+          gte(skills.maxGrade, opts.minSkillMaxGrade)
         )
       );
-    unseen = candidates.filter((c) => !seenSet.has(c.id));
+    return rows.filter((c) => !seenSet.has(c.id));
+  };
+
+  const targetAllowedSubjects = filterAllowedSubjectCodes(targetSubjects);
+  const allModeAllowedSubjects = filterAllowedSubjectCodes(
+    modeMeta.domains.flatMap((d) => MASAR_DOMAIN_META[d].subjectCodes)
+  );
+
+  // Tier 1: Strict age-appropriate band + target domain + exact skill grade fit
+  let unseen = await queryAgeFilteredPool({
+    subjectCodes: targetAllowedSubjects,
+    gradeBands: envelope.primaryGradeBands,
+    maxSkillMinGrade: envelope.strictMaxSkillMinGrade,
+    minSkillMaxGrade: envelope.minSkillMaxGrade,
+  });
+
+  // Tier 2: Hard-capped developmental envelope + target domain (still NEVER crosses age ceiling)
+  if (unseen.length === 0) {
+    unseen = await queryAgeFilteredPool({
+      subjectCodes: targetAllowedSubjects,
+      gradeBands: envelope.hardAllowedGradeBands,
+      maxSkillMinGrade: envelope.hardMaxSkillMinGrade,
+      minSkillMaxGrade: Math.max(1, envelope.minSkillMaxGrade - 1),
+    });
+  }
+
+  // Tier 3: Keep STRICT age envelope across other domains in the test mode
+  // (Crucial for Grades 1-2 where K-2 items focus on Reading & Writing/Spelling rather than Middle-School Grammar!)
+  if (unseen.length === 0) {
+    unseen = await queryAgeFilteredPool({
+      subjectCodes: allModeAllowedSubjects,
+      gradeBands: envelope.hardAllowedGradeBands,
+      maxSkillMinGrade: envelope.hardMaxSkillMinGrade,
+      minSkillMaxGrade: 1,
+    });
+  }
+
+  // Tier 4: Safety net only if student exhausted every unseen item in their age bands
+  // Still enforces hard skill.min_grade ceiling (studentGrade + 1) so younger kids never see older-stage topics
+  if (unseen.length === 0) {
+    unseen = await queryAgeFilteredPool({
+      subjectCodes: allModeAllowedSubjects.length > 0 ? allModeAllowedSubjects : ['RD', 'WR', 'SP', 'GR'],
+      gradeBands: ['1-3', '4-6', '7-9', '10-12'],
+      maxSkillMinGrade: Math.min(12, studentGrade + 1),
+      minSkillMaxGrade: 1,
+    });
   }
 
   if (unseen.length === 0) {
@@ -1444,13 +1481,17 @@ async function selectOrGetCurrentMasarQuestion(
           .from(masarItemCalibrations)
           .where(inArray(masarItemCalibrations.questionId, unseenIds))
       : [];
-  const empiricalMap = new Map(
-    empiricalRows.map((r) => [r.questionId, r])
-  );
+  const empiricalMap = new Map(empiricalRows.map((r) => [r.questionId, r]));
 
-  // Score each candidate by distance from student's current Masar scale (140..260)
-  // Deprioritize items flagged for low discrimination; pick randomly from top 8 closest items!
-  const targetTheta = attemptRow.currentScaleScore;
+  // Warm-up anchoring on items 1..3: keep initial target close to grade norm so young learners
+  // begin with clear, confidence-building grade-level questions before full adaptive divergence
+  const gradeNorm = getGradeNorm(studentGrade, 'fall');
+  const rawTheta = attemptRow.currentScaleScore;
+  const targetTheta =
+    nextOrder <= 3
+      ? Math.max(gradeNorm.fallMean - 10, Math.min(gradeNorm.fallMean + 6, rawTheta))
+      : rawTheta;
+
   const scored = unseen
     .map((c) => {
       const emp = empiricalMap.get(c.id);
@@ -1460,19 +1501,33 @@ async function selectOrGetCurrentMasarQuestion(
           gradeBand: c.gradeBand,
           difficultyLevel: c.difficultyLevel,
           questionType: c.questionType,
+          skillMinGrade: c.skillMinGrade,
+          skillMaxGrade: c.skillMaxGrade,
         });
-      const qualityPenalty = emp?.calibrationStatus === 'flagged_low_disc' ? 25 : 0;
+      const dist = scoreMasarCandidateFit({
+        calibratedScale: calibrated,
+        targetTheta,
+        studentGrade,
+        itemOrder: nextOrder,
+        gradeBand: c.gradeBand,
+        difficultyLevel: c.difficultyLevel,
+        questionType: c.questionType,
+        skillMinGrade: c.skillMinGrade,
+        skillMaxGrade: c.skillMaxGrade,
+        promptLength: Number(c.promptLength ?? 120),
+        envelope,
+        isFlaggedLowDisc: emp?.calibrationStatus === 'flagged_low_disc',
+      });
       return {
         ...c,
         calibrated,
-        dist: Math.abs(calibrated - targetTheta) + qualityPenalty,
+        dist,
       };
     })
     .sort((a, b) => a.dist - b.dist);
 
-  const poolWindow = scored.slice(0, Math.min(8, scored.length));
+  const poolWindow = scored.slice(0, Math.min(6, scored.length));
   const picked = poolWindow[crypto.randomInt(poolWindow.length)];
-  const nextOrder = existingItems.length + 1;
   const resolvedDomain = mapSubjectToMasarDomain(picked.subjectCode);
 
   const [createdItem] = await db
@@ -1484,7 +1539,7 @@ async function selectOrGetCurrentMasarQuestion(
       domainCode: resolvedDomain,
       itemOrder: nextOrder,
       calibratedScale: picked.calibrated,
-      thetaBefore: targetTheta,
+      thetaBefore: rawTheta,
     })
     .returning();
 
@@ -1571,7 +1626,9 @@ export async function joinMasarSessionWithPasscode(params: {
       db.select().from(masarWindows).where(eq(masarWindows.id, session.windowId)).limit(1),
       db.select().from(classrooms).where(eq(classrooms.id, session.classroomId)).limit(1),
     ]);
-    const gradeLevel = studentRow?.gradeLevel ?? cls?.gradeLevel ?? 5;
+    // Prioritize the classroom's declared grade level so sessions created for a specific grade
+    // (e.g. الرابع الابتدائي) always run on that exact developmental age baseline.
+    const gradeLevel = cls?.gradeLevel ?? studentRow?.gradeLevel ?? 4;
     const startNorm = getGradeNorm(gradeLevel, (win?.term as MasarTerm) ?? 'fall');
 
     const [created] = await db

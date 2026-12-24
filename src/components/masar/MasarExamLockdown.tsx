@@ -13,10 +13,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient.ts';
-import type {
-  MasarAttemptSummaryDto,
-  MasarIntegrityEventType,
-  MasarServedQuestionDto,
+import {
+  formatMasarGradeAr,
+  type MasarAttemptSummaryDto,
+  type MasarIntegrityEventType,
+  type MasarServedQuestionDto,
 } from '../../shared/masar.ts';
 import { MasarStudentReportCard } from './MasarAnalyticsPanel.tsx';
 
@@ -835,7 +836,10 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
             <Lock className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-sm font-bold text-slate-900">اختبار مسار للنمو التكيفي</div>
+            <div className="text-sm font-bold text-slate-900">
+              اختبار مسار للنمو التكيفي —{' '}
+              <span className="text-[#0F5C5C]">{formatMasarGradeAr(attempt.gradeLevel)}</span>
+            </div>
             <div className="text-xs text-slate-500">
               {question ? question.domainLabelAr : attempt.testModeLabelAr} ·{' '}
               <span className="tabular-nums">

@@ -66,9 +66,12 @@ export async function recalibrateMasarItemBank(params: {
       gradeBand: questions.gradeBand,
       difficultyLevel: questions.difficultyLevel,
       questionType: questions.questionType,
+      skillMinGrade: skills.minGrade,
+      skillMaxGrade: skills.maxGrade,
     })
     .from(masarAttemptItems)
     .innerJoin(questions, eq(questions.id, masarAttemptItems.questionId))
+    .innerJoin(skills, eq(skills.id, questions.skillId))
     .where(
       and(
         isNotNull(masarAttemptItems.answeredAt),
@@ -93,6 +96,8 @@ export async function recalibrateMasarItemBank(params: {
           gradeBand: row.gradeBand,
           difficultyLevel: row.difficultyLevel,
           questionType: row.questionType,
+          skillMinGrade: row.skillMinGrade,
+          skillMaxGrade: row.skillMaxGrade,
         }),
         observations: [],
       };
