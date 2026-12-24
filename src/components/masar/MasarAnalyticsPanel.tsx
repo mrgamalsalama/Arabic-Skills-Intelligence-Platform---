@@ -21,6 +21,8 @@ import {
 } from '../../shared/masar.ts';
 import type { ClassroomDto } from '../../shared/types.ts';
 import { MasarSchoolComparisonBanner } from './MasarPhase2BenchmarksAndCalibration.tsx';
+import { MasarGrowthGoalCard } from './MasarGrowthGoalCard.tsx';
+import { MasarPrescriptionGroupsPanel } from './MasarPrescriptionGroupsPanel.tsx';
 
 function scalePercent(score: number): number {
   return Math.max(
@@ -34,6 +36,7 @@ function scalePercent(score: number): number {
 // ============================================================================
 
 interface MasarStudentReportCardProps {
+  organizationId?: number;
   attempt: MasarAttemptSummaryDto;
   history?: MasarAttemptSummaryDto[];
   onStartPracticeSkill?: (skillId: number) => void;
@@ -42,6 +45,7 @@ interface MasarStudentReportCardProps {
 }
 
 export const MasarStudentReportCard: React.FC<MasarStudentReportCardProps> = ({
+  organizationId,
   attempt,
   history = [],
   onStartPracticeSkill,
@@ -197,6 +201,16 @@ export const MasarStudentReportCard: React.FC<MasarStudentReportCardProps> = ({
         </div>
       </div>
 
+      {/* Stage B: Student Individual Growth Goal & Commitment Card */}
+      {organizationId && attempt.status === 'completed' && !attempt.isInvalidated && (
+        <MasarGrowthGoalCard
+          organizationId={organizationId}
+          attemptId={attempt.id}
+          viewerRole="student"
+          onStartPracticeSkill={onStartPracticeSkill}
+        />
+      )}
+
       {/* Longitudinal Growth Timeline (if >= 2 completed attempts) */}
       {completedHistory.length >= 2 && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -307,6 +321,7 @@ export const MasarStudentReportCard: React.FC<MasarStudentReportCardProps> = ({
 // ============================================================================
 
 interface MasarOrgAnalyticsSectionProps {
+  organizationId?: number;
   analytics: MasarAnalyticsDto | null;
   comparison?: MasarOrgPlatformComparisonDto | null;
   loading: boolean;
@@ -347,6 +362,7 @@ const QUADRANT_META = {
 } as const;
 
 export const MasarOrgAnalyticsSection: React.FC<MasarOrgAnalyticsSectionProps> = ({
+  organizationId,
   analytics,
   comparison = null,
   loading,
@@ -634,6 +650,17 @@ export const MasarOrgAnalyticsSection: React.FC<MasarOrgAnalyticsSectionProps> =
               </table>
             </div>
           </div>
+
+          {/* Stage B: Auto-Prescription Differentiated Groups & 1-Click Dispatch */}
+          {organizationId && (
+            <MasarPrescriptionGroupsPanel
+              organizationId={organizationId}
+              classrooms={classrooms}
+              selectedClassroomId={selectedClassroomId}
+              selectedWindowId={selectedWindowId}
+              onSelectClassroom={(id) => onChangeClassroom(id)}
+            />
+          )}
         </>
       )}
     </div>

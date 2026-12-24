@@ -614,6 +614,7 @@ export const MasarExamLockdown: React.FC<MasarExamLockdownProps> = ({
         </div>
 
         <MasarStudentReportCard
+          organizationId={organizationId}
           attempt={attempt}
           onStartPracticeSkill={(skillId) => {
             onExit();

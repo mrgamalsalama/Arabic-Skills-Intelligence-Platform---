@@ -52,11 +52,18 @@ import {
   getStudentPrintableMasarReport,
   recalibrateMasarItemBank,
 } from '../repositories/masarPhase2Repository.ts';
+import {
+  dispatchMasarPrescriptionGroups,
+  getClassroomMasarPrescriptionPlan,
+  getMasarStudentGoalForAttempt,
+  upsertMasarStudentGoal,
+} from '../repositories/masarStageBRepository.ts';
 import type {
   MasarCalibrationStatus,
   MasarDomainCode,
   MasarIntegrityEventType,
   MasarInvalidationCategory,
+  MasarPrescriptionTier,
   MasarSessionStatus,
   MasarTerm,
   MasarTestMode,
@@ -305,6 +312,43 @@ const invalidateRetestSchema = z.object({
   ]),
   reasonAr: z.string().trim().max(500, 'السبب يجب ألا يتجاوز 500 حرف.').optional(),
   reopenSessionIfClosed: z.boolean().optional(),
+});
+
+const dispatchPrescriptionGroupsSchema = z.object({
+  classroomId: z.number().int().positive('يرجى تحديد الفصل الدراسي.'),
+  dueAt: z.string().trim().max(64).nullable().optional(),
+  createRemediationPlans: z.boolean().default(true),
+  groups: z
+    .array(
+      z.object({
+        tier: z.enum([
+          'urgent_foundation',
+          'targeted_mastery',
+          'advanced_reinforcement',
+          'enrichment_excellence',
+        ]),
+        skillId: z.number().int().positive('يرجى اختيار المهارة المستهدفة للمجموعة.'),
+        studentUserIds: z
+          .array(z.number().int().positive())
+          .min(1, 'يجب أن تحتوي كل مجموعة محددة على طالب واحد على الأقل.')
+          .max(120),
+        targetMasteryScore: z.number().int().min(60).max(100),
+        title: z.string().trim().max(160).optional(),
+        instructions: z.string().trim().max(600).optional(),
+        includeRemediation: z.boolean().optional(),
+      })
+    )
+    .min(1, 'يرجى تحديد مجموعة واحدة على الأقل للإرسال.')
+    .max(4),
+});
+
+const upsertStudentGoalSchema = z.object({
+  chosenTargetScore: z.number().int().min(141).max(260).optional(),
+  studentCommitmentNoteAr: z.string().trim().max(400).nullable().optional(),
+  confirmStudentCommitment: z.boolean().optional(),
+  parentCommitmentNoteAr: z.string().trim().max(400).nullable().optional(),
+  confirmParentCommitment: z.boolean().optional(),
+  teacherGuidanceNoteAr: z.string().trim().max(450).nullable().optional(),
 });
 
 // ============================================================================
@@ -1276,6 +1320,172 @@ masarOrgRouter.post(
         ipAddress: extractClientIp(req),
       });
       return res.json(result);
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+// ============================================================================
+// 6. Stage B: Auto-Prescription Differentiated Groups & Individual Growth Goals
+// ============================================================================
+
+masarOrgRouter.get(
+  '/prescription-groups',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    if (!isProctorRole(role)) {
+      return res.status(403).json({
+        error: 'توليد المجموعات المتمايزة متاح للمعلمين والمشرفين وإدارة المدرسة فقط.',
+      });
+    }
+
+    const classroomId = Number(req.query.classroomId);
+    const windowId = req.query.windowId ? Number(req.query.windowId) : undefined;
+    if (!Number.isInteger(classroomId) || classroomId <= 0) {
+      return res.status(400).json({ error: 'يرجى اختيار فصل دراسي صالح لعرض المجموعات المتمايزة.' });
+    }
+    if (windowId !== undefined && (!Number.isInteger(windowId) || windowId <= 0)) {
+      return res.status(400).json({ error: 'معرّف نافذة القياس غير صالح.' });
+    }
+
+    try {
+      const ownsClass = await verifyTeacherOwnsClassroomOrAdmin({
+        organizationId: req.tenant!.organizationId,
+        classroomId,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+      });
+      if (!ownsClass) {
+        return res.status(403).json({
+          error: 'يمكنك عرض المجموعات المتمايزة للفصول المسندة إليك فقط.',
+        });
+      }
+
+      const plan = await getClassroomMasarPrescriptionPlan({
+        organizationId: req.tenant!.organizationId,
+        classroomId,
+        windowId,
+      });
+      return res.json({ plan });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.post(
+  '/prescription-groups/dispatch',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const role = req.tenant!.role;
+    if (!isProctorRole(role)) {
+      return res.status(403).json({
+        error: 'إرسال الواجبات المتمايزة متاح للمعلمين والمشرفين وإدارة المدرسة فقط.',
+      });
+    }
+
+    const parsed = dispatchPrescriptionGroupsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات إرسال المجموعات المتمايزة غير صالحة.',
+      });
+    }
+
+    try {
+      const ownsClass = await verifyTeacherOwnsClassroomOrAdmin({
+        organizationId: req.tenant!.organizationId,
+        classroomId: parsed.data.classroomId,
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+      });
+      if (!ownsClass) {
+        return res.status(403).json({
+          error: 'يمكنك إرسال الواجبات المتمايزة للفصول المسندة إليك فقط.',
+        });
+      }
+
+      const result = await dispatchMasarPrescriptionGroups({
+        organizationId: req.tenant!.organizationId,
+        classroomId: parsed.data.classroomId,
+        dueAt: parsed.data.dueAt,
+        createRemediationPlans: parsed.data.createRemediationPlans,
+        groups: parsed.data.groups.map((g) => ({
+          ...g,
+          tier: g.tier as MasarPrescriptionTier,
+        })),
+        actorUserId: req.authUser!.id,
+        actorRole: role,
+        ipAddress: extractClientIp(req),
+      });
+      return res.status(201).json({ result });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.get(
+  '/attempts/:attemptId/goal',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const attemptId = Number(req.params.attemptId);
+    if (!Number.isInteger(attemptId) || attemptId <= 0) {
+      return res.status(400).json({ error: 'معرّف المحاولة غير صالح.' });
+    }
+
+    try {
+      const goal = await getMasarStudentGoalForAttempt({
+        organizationId: req.tenant!.organizationId,
+        attemptId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+      });
+      return res.json({ goal });
+    } catch (error: unknown) {
+      return sendKnownMasarError(res, error);
+    }
+  }
+);
+
+masarOrgRouter.put(
+  '/attempts/:attemptId/goal',
+  mutationLimiter,
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const attemptId = Number(req.params.attemptId);
+    if (!Number.isInteger(attemptId) || attemptId <= 0) {
+      return res.status(400).json({ error: 'معرّف المحاولة غير صالح.' });
+    }
+
+    const parsed = upsertStudentGoalSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات بطاقة الهدف والنمو غير صالحة.',
+      });
+    }
+
+    try {
+      const goal = await upsertMasarStudentGoal({
+        organizationId: req.tenant!.organizationId,
+        attemptId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+        chosenTargetScore: parsed.data.chosenTargetScore,
+        studentCommitmentNoteAr: parsed.data.studentCommitmentNoteAr,
+        confirmStudentCommitment: parsed.data.confirmStudentCommitment,
+        parentCommitmentNoteAr: parsed.data.parentCommitmentNoteAr,
+        confirmParentCommitment: parsed.data.confirmParentCommitment,
+        teacherGuidanceNoteAr: parsed.data.teacherGuidanceNoteAr,
+        ipAddress: extractClientIp(req),
+      });
+      return res.json({ goal });
     } catch (error: unknown) {
       return sendKnownMasarError(res, error);
     }

@@ -1414,6 +1414,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
       {/* ===================================================================== */}
       {activeTab === 'analytics' && (isSchoolAdmin || isTeacher) && activeOrgId && (
         <MasarOrgAnalyticsSection
+          organizationId={activeOrgId}
           analytics={analytics}
           comparison={schoolComparison}
           loading={analyticsLoading}
@@ -1583,6 +1584,7 @@ export const MasarView: React.FC<MasarViewProps> = ({ onStartPracticeSkill }) =>
 
                   {selectedStudentAttempt.status === 'completed' && (
                     <MasarStudentReportCard
+                      organizationId={activeOrgId ?? undefined}
                       attempt={selectedStudentAttempt}
                       history={studentHistory}
                       onStartPracticeSkill={onStartPracticeSkill}

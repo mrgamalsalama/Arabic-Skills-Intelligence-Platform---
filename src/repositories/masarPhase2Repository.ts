@@ -38,6 +38,7 @@ import {
   type MasarTerm,
 } from '../shared/masar.ts';
 import { getStudentMasarHistory } from './masarRepository.ts';
+import { getMasarStudentGoalForAttempt } from './masarStageBRepository.ts';
 
 // ============================================================================
 // 1. Empirical Rasch 1PL IRT Item Recalibration Engine
@@ -637,13 +638,28 @@ export async function getParentMasarReportsForGuardian(params: {
       studentUserId: child.studentUserId,
     });
     const completedHistory = history.filter((h) => h.status === 'completed');
+    const latestCompletedAttempt = completedHistory[0] ?? null;
+    let latestGoalPlan = null;
+    if (latestCompletedAttempt) {
+      try {
+        latestGoalPlan = await getMasarStudentGoalForAttempt({
+          organizationId: params.organizationId,
+          attemptId: latestCompletedAttempt.id,
+          actorUserId: params.actorUserId,
+          actorRole: params.isAdminPreview ? 'organization_admin' : 'parent',
+        });
+      } catch {
+        latestGoalPlan = null;
+      }
+    }
     children.push({
       studentProfileId: child.studentProfileId,
       studentUserId: child.studentUserId,
       studentName: child.studentName,
       gradeLevel: child.gradeLevel,
       classroomName: clsByProfile.get(child.studentProfileId) ?? null,
-      latestCompletedAttempt: completedHistory[0] ?? null,
+      latestCompletedAttempt,
+      latestGoalPlan,
       completedHistory,
     });
   }
@@ -760,6 +776,20 @@ export async function getStudentPrintableMasarReport(params: {
       completedAt: h.completedAt,
     }));
 
+  let goalPlan = null;
+  if (row.attempt.status === 'completed' && !row.attempt.isInvalidated) {
+    try {
+      goalPlan = await getMasarStudentGoalForAttempt({
+        organizationId: params.organizationId,
+        attemptId: row.attempt.id,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+      });
+    } catch {
+      goalPlan = null;
+    }
+  }
+
   return {
     generatedAt: new Date().toISOString(),
     organizationName: row.orgName,
@@ -773,6 +803,7 @@ export async function getStudentPrintableMasarReport(params: {
     gradeNormMean: norm.termMean,
     expectedAnnualGrowth: norm.expectedAnnualGrowth,
     attempt: targetSummary,
+    goalPlan,
     longitudinalHistory,
   };
 }

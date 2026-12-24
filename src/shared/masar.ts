@@ -1202,6 +1202,7 @@ export interface MasarParentChildReportDto {
   gradeLevel: number;
   classroomName: string | null;
   latestCompletedAttempt: MasarAttemptSummaryDto | null;
+  latestGoalPlan?: MasarStudentGoalDto | null;
   completedHistory: MasarAttemptSummaryDto[];
 }
 
@@ -1218,6 +1219,7 @@ export interface MasarPrintableStudentReportDto {
   gradeNormMean: number;
   expectedAnnualGrowth: number;
   attempt: MasarAttemptSummaryDto;
+  goalPlan?: MasarStudentGoalDto | null;
   longitudinalHistory: Array<{
     attemptId: number;
     windowTitleAr: string;
@@ -1606,5 +1608,221 @@ export const MASAR_PROCTORING_STANDARDS: Array<{
     detailAr: 'تُحفظ لقطات التحقق الدورية بصلاحية مقصورة على معلم الفصل وإدارة المدرسة فقط ضمن عزل كامل لبيانات كل مؤسسة.',
   },
 ];
+
+// ============================================================================
+// Stage B: Auto-Prescription Differentiated Groups & Individual Growth Goal Cards
+// ============================================================================
+
+export type MasarPrescriptionTier =
+  | 'urgent_foundation'
+  | 'targeted_mastery'
+  | 'advanced_reinforcement'
+  | 'enrichment_excellence';
+
+export const MASAR_PRESCRIPTION_TIER_META: Record<
+  MasarPrescriptionTier,
+  {
+    tier: MasarPrescriptionTier;
+    titleAr: string;
+    shortAr: string;
+    criteriaAr: string;
+    pedagogicalActionAr: string;
+    defaultTargetMastery: number;
+    defaultCreateRemediation: boolean;
+    defaultInstructionsAr: string;
+  }
+> = {
+  urgent_foundation: {
+    tier: 'urgent_foundation',
+    titleAr: 'مجموعة الدعم التأسيسي العاجل',
+    shortAr: 'دعم تأسيسي عاجل',
+    criteriaAr: 'الرتبة المئينية دون 25% أو في ربع «تحصيل دون المتوسط + نمو منخفض»',
+    pedagogicalActionAr: 'بناء الأساس اللغوي عبر تدريب موجّه وتغذية راجعة فورية وخطة علاجية متابعة.',
+    defaultTargetMastery: 75,
+    defaultCreateRemediation: true,
+    defaultInstructionsAr:
+      'واجب تأسيسي موجّه من نتائج اختبار «مسار»: أجب بهدوء واستفد من التلميحات المفسّرة لترسيخ القاعدة اللغوية خطوة بخطوة.',
+  },
+  targeted_mastery: {
+    tier: 'targeted_mastery',
+    titleAr: 'مجموعة الإتقان المستهدف',
+    shortAr: 'إتقان مستهدف',
+    criteriaAr: 'الرتبة المئينية 25% – 50% أو في مسار التعافي «تحصيل دون المتوسط + نمو مرتفع»',
+    pedagogicalActionAr: 'إغلاق الفجوات المهارية الأقرب للوصول إلى المتوسط المعياري للصف وتجاوزه.',
+    defaultTargetMastery: 80,
+    defaultCreateRemediation: true,
+    defaultInstructionsAr:
+      'واجب إتقان مستهدف من نتائج «مسار»: ركّز على التطبيق السياقي الدقيق للوصول إلى نسبة الإتقان المطلوبة.',
+  },
+  advanced_reinforcement: {
+    tier: 'advanced_reinforcement',
+    titleAr: 'مجموعة التعزيز المتقدم',
+    shortAr: 'تعزيز متقدم',
+    criteriaAr: 'الرتبة المئينية 51% – 79% أو في ربع «تحصيل مرتفع + نمو هادئ»',
+    pedagogicalActionAr: 'تعميق التحليل اللغوي والسرعة المتقنة لتنشيط وتيرة النمو الموسمي.',
+    defaultTargetMastery: 85,
+    defaultCreateRemediation: false,
+    defaultInstructionsAr:
+      'واجب تعزيز متقدم من نتائج «مسار»: تحقّق من دقة تحليلك في النصوص والتراكيب لرفع وتيرة نموك هذا الفصل.',
+  },
+  enrichment_excellence: {
+    tier: 'enrichment_excellence',
+    titleAr: 'مجموعة الإثراء والتفوّق',
+    shortAr: 'إثراء وتفوّق',
+    criteriaAr: 'الرتبة المئينية 80% فأعلى أو في ربع «تحصيل مرتفع + نمو مرتفع»',
+    pedagogicalActionAr: 'تحديات لغوية إثرائية ومهارات تحليلية وتقويمية عليا تحافظ على التفوّق.',
+    defaultTargetMastery: 90,
+    defaultCreateRemediation: false,
+    defaultInstructionsAr:
+      'تحدٍّ إثرائي مخصص للمتفوّقين في اختبار «مسار»: استثمر تميزك في إتقان المهارات التحليلية العليا بثبات.',
+  },
+};
+
+export interface MasarPrescriptionSkillOptionDto {
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  domainCode: string;
+  domainLabelAr: string;
+  priority: 'remediate' | 'ready_now' | 'enrich';
+  matchedStudentsCount: number;
+}
+
+export interface MasarPrescriptionStudentDto {
+  studentUserId: number;
+  studentProfileId: number;
+  studentName: string;
+  latestScore: number;
+  percentile: number;
+  growthDelta: number | null;
+  weakestDomainLabelAr: string;
+  attemptId: number;
+}
+
+export interface MasarPrescriptionGroupDto {
+  tier: MasarPrescriptionTier;
+  titleAr: string;
+  shortAr: string;
+  criteriaAr: string;
+  pedagogicalActionAr: string;
+  defaultTargetMastery: number;
+  defaultCreateRemediation: boolean;
+  defaultInstructionsAr: string;
+  students: MasarPrescriptionStudentDto[];
+  recommendedSkills: MasarPrescriptionSkillOptionDto[];
+  defaultSkillId: number | null;
+}
+
+export interface MasarPrescriptionDispatchHistoryDto {
+  assignmentId: number;
+  title: string;
+  skillTitle: string;
+  targetMasteryScore: number;
+  targetedStudentsCount: number;
+  completedStudentsCount: number;
+  dueAt: string | null;
+  createdAt: string;
+}
+
+export interface MasarClassroomPrescriptionPlanDto {
+  classroomId: number;
+  classroomName: string;
+  gradeLevel: number;
+  windowId: number | null;
+  windowTitleAr: string;
+  assessedStudentsCount: number;
+  totalEnrolledStudentsCount: number;
+  groups: MasarPrescriptionGroupDto[];
+  recentMasarAssignments: MasarPrescriptionDispatchHistoryDto[];
+}
+
+export interface MasarStudentGoalFocusSkillDto {
+  skillId: number;
+  skillTitle: string;
+  domainLabelAr: string;
+  priority: 'remediate' | 'ready_now' | 'enrich';
+}
+
+export interface MasarStudentGoalDto {
+  id: number | null;
+  organizationId: number;
+  studentUserId: number;
+  studentName: string;
+  gradeLevel: number;
+  sourceAttemptId: number;
+  windowId: number;
+  windowTitleAr: string;
+  academicYear: string;
+  sourceTerm: MasarTerm;
+  targetTerm: 'winter' | 'spring';
+  targetTermLabelAr: string;
+  baselineScore: number;
+  latestScore: number;
+  achievedGainSoFar: number;
+  projectedTargetScore: number;
+  ambitiousTargetScore: number;
+  chosenTargetScore: number;
+  gradeNormTargetMean: number;
+  progressTowardGoalPct: number;
+  focusSkills: MasarStudentGoalFocusSkillDto[];
+  studentCommitmentNoteAr: string | null;
+  studentCommittedAt: string | null;
+  parentCommitmentNoteAr: string | null;
+  parentCommittedByName: string | null;
+  parentCommittedAt: string | null;
+  teacherGuidanceNoteAr: string | null;
+  teacherUpdatedByName: string | null;
+  isPersisted: boolean;
+  updatedAt: string | null;
+}
+
+/**
+ * Pure deterministic pedagogical projection for an individual student's Masar Growth Goal Card.
+ */
+export function computeMasarGoalProjection(params: {
+  gradeLevel: number;
+  sourceTerm: MasarTerm;
+  baselineScore: number;
+  projectedAnnualGrowth?: number | null;
+}): {
+  targetTerm: 'winter' | 'spring';
+  targetTermLabelAr: string;
+  projectedGain: number;
+  ambitiousGain: number;
+  projectedTargetScore: number;
+  ambitiousTargetScore: number;
+  gradeNormTargetMean: number;
+} {
+  const norm = getGradeNorm(params.gradeLevel, params.sourceTerm);
+  const annualGrowth = Math.max(4, params.projectedAnnualGrowth ?? norm.expectedAnnualGrowth);
+
+  // If baseline is Fall -> project toward Spring (full year growth) or Winter (half);
+  // standard institutional goal card targets the next major milestone (Spring for Fall/Winter, next grade Spring if already Spring)
+  const targetTerm: 'winter' | 'spring' = params.sourceTerm === 'fall' ? 'spring' : 'spring';
+  const targetTermLabelAr =
+    params.sourceTerm === 'fall'
+      ? 'الربيع (نهاية العام الدراسي)'
+      : params.sourceTerm === 'winter'
+        ? 'الربيع (ختام العام الدراسي)'
+        : 'القياس الموسمي القادم';
+
+  const projectedGain =
+    params.sourceTerm === 'winter' ? Math.max(3, Math.round(annualGrowth * 0.55)) : annualGrowth;
+  const ambitiousGain = Math.max(projectedGain + 3, Math.round(projectedGain * 1.45));
+
+  const projectedTargetScore = Math.min(MASAR_SCALE_MAX, params.baselineScore + projectedGain);
+  const ambitiousTargetScore = Math.min(MASAR_SCALE_MAX, params.baselineScore + ambitiousGain);
+
+  return {
+    targetTerm,
+    targetTermLabelAr,
+    projectedGain,
+    ambitiousGain,
+    projectedTargetScore,
+    ambitiousTargetScore,
+    gradeNormTargetMean: norm.springMean,
+  };
+}
+
 
 

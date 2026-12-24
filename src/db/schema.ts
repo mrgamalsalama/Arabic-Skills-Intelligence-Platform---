@@ -1597,6 +1597,64 @@ export const masarItemCalibrations = pgTable(
   ]
 );
 
+// 48. masar_student_goals (Stage B: Individual Growth Goal Projection & Student/Parent Commitment Card)
+export const masarStudentGoals = pgTable(
+  'masar_student_goals',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    studentUserId: integer('student_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    sourceAttemptId: integer('source_attempt_id')
+      .notNull()
+      .references(() => masarAttempts.id, { onDelete: 'cascade' }),
+    windowId: integer('window_id')
+      .notNull()
+      .references(() => masarWindows.id, { onDelete: 'cascade' }),
+    academicYear: text('academic_year').notNull().default('1447-1448'),
+    baselineScore: integer('baseline_score').notNull(),
+    projectedTargetScore: integer('projected_target_score').notNull(),
+    ambitiousTargetScore: integer('ambitious_target_score').notNull(),
+    chosenTargetScore: integer('chosen_target_score').notNull(),
+    targetTerm: text('target_term').notNull().default('spring'), // winter | spring
+    focusSkillsJson: jsonb('focus_skills_json')
+      .$type<
+        Array<{
+          skillId: number;
+          skillTitle: string;
+          domainLabelAr: string;
+          priority: 'remediate' | 'ready_now' | 'enrich';
+        }>
+      >()
+      .notNull()
+      .default([]),
+    studentCommitmentNoteAr: text('student_commitment_note_ar'),
+    studentCommittedAt: timestamp('student_committed_at', { withTimezone: true }),
+    parentCommitmentNoteAr: text('parent_commitment_note_ar'),
+    parentCommittedByUserId: integer('parent_committed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    parentCommittedAt: timestamp('parent_committed_at', { withTimezone: true }),
+    teacherGuidanceNoteAr: text('teacher_guidance_note_ar'),
+    teacherUpdatedByUserId: integer('teacher_updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_masar_student_goals_attempt').on(
+      table.organizationId,
+      table.studentUserId,
+      table.sourceAttemptId
+    ),
+    index('idx_masar_student_goals_org_student').on(table.organizationId, table.studentUserId),
+  ]
+);
+
 // Relations
 export const organizationsRelations = relations(organizations, ({ many, one }) => ({
   members: many(organizationMembers),

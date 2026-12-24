@@ -25,6 +25,7 @@ import type {
 import { ROLE_METADATA } from '../../shared/rbac.ts';
 import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shared/types.ts';
 import { MasarStudentA4ReportModal } from '../masar/MasarPrintableReportModal.tsx';
+import { MasarGrowthGoalCard } from '../masar/MasarGrowthGoalCard.tsx';
 import { ParentWeeklyDigestCard } from '../parent/ParentWeeklyDigestCard.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
@@ -716,6 +717,25 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                         </div>
                       </div>
                     )}
+
+                    {/* Stage B: Growth Goal Projection & Home Support Commitment Card */}
+                    <div className="pt-2">
+                      <MasarGrowthGoalCard
+                        organizationId={activeOrgId}
+                        attemptId={latest.id}
+                        viewerRole={dashboard.isAdminPreview ? 'staff' : 'parent'}
+                        initialGoal={childMasar?.latestGoalPlan ?? null}
+                        onGoalSaved={(updatedGoal) => {
+                          setMasarChildren((prev) =>
+                            prev.map((mc) =>
+                              mc.studentProfileId === activeChild.studentId
+                                ? { ...mc, latestGoalPlan: updatedGoal }
+                                : mc
+                            )
+                          );
+                        }}
+                      />
+                    </div>
                   </section>
                 );
               })()}

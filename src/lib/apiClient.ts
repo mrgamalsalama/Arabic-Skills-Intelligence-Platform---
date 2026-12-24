@@ -32,6 +32,7 @@ import type {
   MasarAttemptSummaryDto,
   MasarCalibrationOverviewDto,
   MasarCalibrationStatus,
+  MasarClassroomPrescriptionPlanDto,
   MasarCrossSchoolBenchmarkDto,
   MasarDomainCode,
   MasarIntegrityEventType,
@@ -40,12 +41,14 @@ import type {
   MasarOrgConfigDto,
   MasarOrgPlatformComparisonDto,
   MasarParentChildReportDto,
+  MasarPrescriptionTier,
   MasarPrintableStudentReportDto,
   MasarProctorSessionDto,
   MasarRetestGovernanceOverviewDto,
   MasarServedQuestionDto,
   MasarSessionStatus,
   MasarSnapshotDto,
+  MasarStudentGoalDto,
   MasarStudentJoinResponseDto,
   MasarSuperAdminOrgRowDto,
   MasarTerm,
@@ -1949,6 +1952,79 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+
+  // Stage B: Auto-Prescription Differentiated Groups & Growth Goal Commitment Cards
+  getMasarPrescriptionGroups: (
+    orgId: number,
+    params: { classroomId: number; windowId?: number | null }
+  ) => {
+    const qs = new URLSearchParams({ classroomId: String(params.classroomId) });
+    if (params.windowId) qs.set('windowId', String(params.windowId));
+    return apiRequest<{ plan: MasarClassroomPrescriptionPlanDto }>(
+      `/api/organizations/${orgId}/masar/prescription-groups?${qs.toString()}`
+    );
+  },
+
+  dispatchMasarPrescriptionGroups: (
+    orgId: number,
+    input: {
+      classroomId: number;
+      dueAt?: string | null;
+      createRemediationPlans: boolean;
+      groups: Array<{
+        tier: MasarPrescriptionTier;
+        skillId: number;
+        studentUserIds: number[];
+        targetMasteryScore: number;
+        title?: string;
+        instructions?: string;
+        includeRemediation?: boolean;
+      }>;
+    }
+  ) =>
+    apiRequest<{
+      result: {
+        assignmentsCreated: number;
+        submissionsCreated: number;
+        remediationPlansCreated: number;
+        dispatchedGroups: Array<{
+          tier: MasarPrescriptionTier;
+          assignmentId: number;
+          title: string;
+          skillTitle: string;
+          studentsCount: number;
+          remediationCreatedCount: number;
+        }>;
+      };
+    }>(`/api/organizations/${orgId}/masar/prescription-groups/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getMasarStudentGoal: (orgId: number, attemptId: number) =>
+    apiRequest<{ goal: MasarStudentGoalDto }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/goal`
+    ),
+
+  saveMasarStudentGoal: (
+    orgId: number,
+    attemptId: number,
+    input: {
+      chosenTargetScore?: number;
+      studentCommitmentNoteAr?: string | null;
+      confirmStudentCommitment?: boolean;
+      parentCommitmentNoteAr?: string | null;
+      confirmParentCommitment?: boolean;
+      teacherGuidanceNoteAr?: string | null;
+    }
+  ) =>
+    apiRequest<{ goal: MasarStudentGoalDto }>(
+      `/api/organizations/${orgId}/masar/attempts/${attemptId}/goal`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    ),
 };
 
 export interface DiagnosticSkillResultClientDto {

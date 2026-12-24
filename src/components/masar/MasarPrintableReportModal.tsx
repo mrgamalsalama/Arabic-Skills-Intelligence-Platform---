@@ -294,6 +294,92 @@ export const MasarStudentA4ReportModal: React.FC<MasarStudentA4ReportModalProps>
             )}
           </section>
 
+          {/* Stage B: Individual Growth Goal & Educational Partnership Commitment */}
+          {report.goalPlan && (
+            <section className="print-avoid-break border border-slate-200 rounded-xl p-4 bg-[#F7F9FA] space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+                <h2 className="text-sm font-bold text-[#0F5C5C]">
+                  بطاقة الهدف والنمو الفردي وتعهّد الشراكة التربوية
+                </h2>
+                <span className="text-[11px] text-slate-600">
+                  المستهدف نحو: <strong>{report.goalPlan.targetTermLabelAr}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                  <div className="text-[11px] text-slate-500">درجة البداية</div>
+                  <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    {report.goalPlan.baselineScore}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                  <div className="text-[11px] text-slate-500">الهدف المتوقع</div>
+                  <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                    {report.goalPlan.projectedTargetScore}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+                  <div className="text-[11px] text-slate-500">الهدف الطموح</div>
+                  <div className="text-lg font-extrabold text-emerald-800 tabular-nums mt-0.5">
+                    {report.goalPlan.ambitiousTargetScore}
+                  </div>
+                </div>
+                <div className="bg-teal-50/70 border border-teal-200 rounded-lg p-2.5">
+                  <div className="text-[11px] font-semibold text-[#0F5C5C]">الهدف المعتمد</div>
+                  <div className="text-lg font-extrabold text-[#0F5C5C] tabular-nums mt-0.5">
+                    {report.goalPlan.chosenTargetScore}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">تعهّد الطالب بالخطة</span>
+                    <span className="text-[11px] text-slate-600">
+                      {report.goalPlan.studentCommittedAt
+                        ? `موثّق في ${formatDateArabic(report.goalPlan.studentCommittedAt)}`
+                        : 'بانتظار التوقيع'}
+                    </span>
+                  </div>
+                  <div className="text-slate-700 leading-relaxed">
+                    {report.goalPlan.studentCommitmentNoteAr ||
+                      (report.goalPlan.studentCommittedAt
+                        ? 'أكّد الطالب التزامه بالتدريب المنتظم على المهارات المستهدفة.'
+                        : 'توقيع الطالب عند استلام التقرير: ........................')}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">تعهّد ولي الأمر بالدعم المنزلي</span>
+                    <span className="text-[11px] text-slate-600">
+                      {report.goalPlan.parentCommittedAt
+                        ? `موقّع في ${formatDateArabic(report.goalPlan.parentCommittedAt)}`
+                        : 'بانتظار التوقيع'}
+                    </span>
+                  </div>
+                  <div className="text-slate-700 leading-relaxed">
+                    {report.goalPlan.parentCommitmentNoteAr ||
+                      (report.goalPlan.parentCommittedAt
+                        ? `وقّع ${report.goalPlan.parentCommittedByName ?? 'ولي الأمر'} تعهّد المتابعة المنزلية.`
+                        : 'توقيع ولي الأمر عند استلام التقرير: ........................')}
+                  </div>
+                </div>
+              </div>
+
+              {report.goalPlan.teacherGuidanceNoteAr && (
+                <div className="bg-white border border-slate-200 rounded-lg p-2.5 text-slate-700">
+                  <span className="font-bold text-[#0F5C5C]">
+                    توجيه {report.goalPlan.teacherUpdatedByName ?? report.teacherName}:{' '}
+                  </span>
+                  {report.goalPlan.teacherGuidanceNoteAr}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Official Footer & Signatures */}
           <footer className="print-avoid-break pt-5 border-t border-slate-200 grid grid-cols-3 gap-4 text-xs text-slate-600">
             <div>
@@ -311,7 +397,9 @@ export const MasarStudentA4ReportModal: React.FC<MasarStudentA4ReportModalProps>
             <div>
               <div className="font-semibold text-slate-800">ملاحظة ولي الأمر</div>
               <div className="mt-6 border-t border-dashed border-slate-300 pt-1">
-                يمكن متابعة التدريب مباشرة عبر المنصة
+                {report.goalPlan?.parentCommittedAt
+                  ? `تم توقيع التعهّد إلكترونيًا (${report.goalPlan.parentCommittedByName ?? 'ولي الأمر'})`
+                  : 'يمكن متابعة التدريب مباشرة عبر المنصة'}
               </div>
             </div>
           </footer>
