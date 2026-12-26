@@ -99,6 +99,9 @@ export const ORF_STAGE_BENCHMARKS: Record<
   },
 };
 
+export const ORF_BENCHMARK_DISCLAIMER_AR =
+  'معايير الطلاقة القرائية (WCPM) المعروضة هي معايير تأسيسية أولية قابلة للمعايرة الميدانية وفق خصائص النصوص المشكّلة وبيانات المدارس الفعلية.';
+
 export const ORF_BENCHMARK_STATUS_META: Record<
   OralFluencyBenchmarkStatus,
   { labelAr: string; toneClass: string }

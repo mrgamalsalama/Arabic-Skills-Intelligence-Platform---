@@ -182,14 +182,15 @@ export function TracksHubView({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
-            {activeOrgName ? `${activeOrgName} · ` : ''}المنهج التراكمي المتكامل (الصفوف ١–١٢)
+            {activeOrgName ? `${activeOrgName} · ` : ''}المنهج التراكمي المتكامل (الصفوف 1–12)
           </p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">
             المسارات التعليمية العربية الثلاثة
           </h1>
           <p className="text-sm text-slate-600 mt-1.5 max-w-2xl">
             ثلاثة مسارات تعليمية مترابطة برموز المهارات المركزية دون تداخل: التدريب على المهارات
-            المصغرة، وبناء الملكات اللغوية التراكمي، والنحو المتدرج عبر ثلاثة مستويات منضبطة.
+            المصغّرة، وبناء الملكات اللغوية (شبيهات المتون)، والنحو المتدرّج (3 مستويات: تأسيسي،
+            متوسط، متقدم).
           </p>
         </div>
 
@@ -275,7 +276,7 @@ export function TracksHubView({
                         {workspace.hasStudentProgress
                           ? `متحقق: ${track.verifiedSkills} (${track.completionPercent}%)`
                           : track.trackType === 'graded_grammar'
-                          ? '٣ مستويات متدرجة'
+                          ? '3 مستويات: تأسيسي، متوسط، متقدم'
                           : 'مرتبط بخريطة المهارات'}
                       </span>
                     </div>
@@ -374,7 +375,7 @@ export function TracksHubView({
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 text-xs text-slate-500">
                             <span className="font-semibold text-[#0F5C5C]">
-                              المستوى {tier.orderIndex} من ٣
+                              المستوى {tier.orderIndex} من 3
                             </span>
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums">{tier.totalSkills} مهارة نحوية</span>
@@ -392,7 +393,7 @@ export function TracksHubView({
                             </span>
                           </div>
                           <h3 className="font-display text-base font-bold text-slate-900">
-                            النحو المتدرج — المستوى {tier.labelAr}
+                            النحو المتدرّج — المستوى {tier.labelAr}
                           </h3>
                         </div>
 

@@ -20,6 +20,8 @@ import { ERROR_TYPE_LABELS, type ErrorType } from '../../shared/questions.ts';
 import {
   ASSIGNMENT_STATUS_LABELS,
   ATTENTION_LEVEL_LABELS,
+  formatArabicClassroomsCount,
+  formatArabicStudentsCount,
   REMEDIATION_STATUS_LABELS,
   type RemediationStatus,
 } from '../../shared/teacherAnalytics.ts';
@@ -49,7 +51,7 @@ interface TeacherWorkspaceViewProps {
 }
 
 export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) {
-  const { activeOrgId, activeRole } = useAuth();
+  const { activeOrgId, activeRole, hasEffectiveActivePermission } = useAuth();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>('overview');
   const [interventionSubTab, setInterventionSubTab] =
@@ -92,6 +94,13 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
     classroomName: string;
     feedback: AiFeedbackItemDto;
   } | null>(null);
+
+  const isOrgSupervisoryRole =
+    activeRole === 'platform_super_admin' ||
+    activeRole === 'organization_admin' ||
+    activeRole === 'academic_supervisor';
+
+  const canManageClassrooms = hasEffectiveActivePermission('org:manage_classrooms');
 
   const canMutateAssignments =
     activeRole === 'platform_super_admin' ||
@@ -234,7 +243,7 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
           <p className="text-xs font-medium text-[#0F5C5C] mb-1">
-            {dashboard?.scopeMode === 'organization_wide'
+            {isOrgSupervisoryRole && dashboard?.scopeMode === 'organization_wide'
               ? 'نطاق الإشراف والمتابعة على مستوى المؤسسة'
               : 'مساحة المعلم المعزولة للفصول المسندة'}
           </p>
@@ -262,7 +271,11 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
               </option>
               {dashboard?.classrooms.map((cls) => (
                 <option key={cls.id} value={cls.id}>
-                  {cls.name} · الصف {cls.gradeLevel} ({cls.studentCount} طالب)
+                  {cls.name} · الصف {cls.gradeLevel} (
+                  {cls.studentCount === 0
+                    ? 'بلا طلاب'
+                    : formatArabicStudentsCount(cls.studentCount)}
+                  )
                 </option>
               ))}
             </select>
@@ -378,7 +391,7 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                 {dashboard.summary.studentsCount}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                في {dashboard.summary.classroomsCount} فصل · يحتاج تأسيسًا:{' '}
+                في {formatArabicClassroomsCount(dashboard.summary.classroomsCount)} · يحتاج تأسيسًا:{' '}
                 <strong className="text-[#B45309]">
                   {dashboard.summary.studentsNeedingIntervention}
                 </strong>
@@ -395,7 +408,13 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                 <Award className="w-4 h-4 text-[#15803D]" />
               </div>
               <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {dashboard.summary.averageMasteryScore}%
+                {dashboard.summary.studentsCount > 0 ? (
+                  <span dir="ltr" className="inline-block">
+                    {dashboard.summary.averageMasteryScore}%
+                  </span>
+                ) : (
+                  '—'
+                )}
               </div>
               <div className="text-xs text-emerald-700 mt-0.5 tabular-nums">
                 مهارات متحققة مستقلة: {dashboard.summary.verifiedSkillsTotal}
@@ -415,7 +434,15 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                 {dashboard.summary.activeAssignmentsCount}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                نسبة تحقيق الهدف: {dashboard.summary.assignmentCompletionRate}%
+                نسبة تحقيق الهدف:{' '}
+                {dashboard.summary.studentsCount > 0 &&
+                dashboard.summary.activeAssignmentsCount > 0 ? (
+                  <span dir="ltr" className="inline-block">
+                    {dashboard.summary.assignmentCompletionRate}%
+                  </span>
+                ) : (
+                  '—'
+                )}
               </div>
             </button>
 
@@ -449,11 +476,12 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                   لا توجد فصول دراسية مرتبطة بهذا النطاق بعد
                 </h2>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  لبدء متابعة إتقان الطلاب وتوجيه الواجبات المهارية، أنشئ فصلًا دراسيًا وسكّن
-                  الطلاب فيه من قسم «الفصول الدراسية»، وستظهر تحليلات الإتقان هنا تلقائيًا.
+                  {canManageClassrooms
+                    ? 'لبدء متابعة إتقان الطلاب وتوجيه الواجبات المهارية، أنشئ فصلًا دراسيًا وسكّن الطلاب فيه من قسم «الفصول الدراسية»، وستظهر تحليلات الإتقان هنا تلقائيًا.'
+                    : 'لم تُسند إليك فصول دراسية بعد. تواصل مع إدارة المدرسة لربطك بفصولك الدراسية وستظهر تحليلات طلابك هنا تلقائيًا.'}
                 </p>
               </div>
-              {onNavigate && (
+              {canManageClassrooms && onNavigate && (
                 <button
                   type="button"
                   onClick={() => onNavigate('classrooms')}
@@ -605,7 +633,7 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                             ? 'لا يوجد طلاب مسكّنون في الفصول المحددة بعد.'
                             : 'لا توجد نتائج مطابقة لمعايير التصفية الحالية.'}
                         </p>
-                        {dashboard.students.length === 0 && onNavigate && (
+                        {dashboard.students.length === 0 && canManageClassrooms && onNavigate ? (
                           <button
                             type="button"
                             onClick={() => onNavigate('classrooms')}
@@ -614,7 +642,11 @@ export function TeacherWorkspaceView({ onNavigate }: TeacherWorkspaceViewProps) 
                             <span>تسكين طلاب في الفصل</span>
                             <ArrowLeft className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                        ) : dashboard.students.length === 0 ? (
+                          <p className="text-[11px] text-slate-400">
+                            تواصل مع إدارة المدرسة لتسكين الطلاب في هذا الفصل.
+                          </p>
+                        ) : null}
                       </div>
                     ) : (
                       <div className="overflow-x-auto">

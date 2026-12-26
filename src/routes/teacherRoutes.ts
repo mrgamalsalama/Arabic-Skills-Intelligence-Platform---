@@ -20,6 +20,10 @@ import {
   updateSkillAssignment,
 } from '../repositories/teacherRepository.ts';
 import { ERROR_TYPES } from '../shared/questions.ts';
+import {
+  ALLOWED_REMEDIATION_PLAN_TYPES,
+  DomainValidationError,
+} from '../shared/remediationValidation.ts';
 import { hasEffectivePermission, type Permission, type UserRole } from '../shared/rbac.ts';
 
 const teacherRouter = Router({ mergeParams: true });
@@ -71,6 +75,7 @@ const updateAssignmentSchema = z.object({
 const createRemediationSchema = z.object({
   studentId: z.number().int().positive('يرجى اختيار الطالب.'),
   skillId: z.number().int().positive('يرجى اختيار المهارة.'),
+  planType: z.enum(ALLOWED_REMEDIATION_PLAN_TYPES).default('remediation'),
   prerequisiteSkillId: z.number().int().positive().optional().nullable(),
   triggerErrorType: z.enum(ERROR_TYPES as [string, ...string[]]),
   interventionNotes: z.string().trim().max(1000).optional().nullable(),
@@ -79,6 +84,7 @@ const createRemediationSchema = z.object({
 const updateRemediationSchema = z.object({
   status: z.enum(['active', 'in_progress', 'completed', 'dismissed']).optional(),
   interventionNotes: z.string().trim().max(1000).optional().nullable(),
+  closureReason: z.string().trim().max(500).optional().nullable(),
 });
 
 function parseOptionalDate(raw: string | null | undefined): Date | null | undefined {
@@ -399,6 +405,7 @@ teacherRouter.post(
         organizationId: req.tenant!.organizationId,
         studentId: parsed.data.studentId,
         skillId: parsed.data.skillId,
+        planType: parsed.data.planType,
         prerequisiteSkillId: parsed.data.prerequisiteSkillId ?? null,
         triggerErrorType: parsed.data.triggerErrorType,
         interventionNotes: parsed.data.interventionNotes ?? null,
@@ -408,6 +415,9 @@ teacherRouter.post(
       });
       return res.status(201).json({ plan });
     } catch (error: unknown) {
+      if (error instanceof DomainValidationError) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
       const message = error instanceof Error ? error.message : 'تعذّر إنشاء الخطة العلاجية.';
       return res.status(message.includes('غير مصرح') || message.includes('لا ينتمي') ? 403 : 400).json({
         error: message,
@@ -435,7 +445,9 @@ teacherRouter.patch(
 
     const parsed = updateRemediationSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'بيانات تحديث الخطة العلاجية غير صالحة.' });
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'بيانات تحديث الخطة العلاجية غير صالحة.',
+      });
     }
 
     try {
@@ -444,12 +456,16 @@ teacherRouter.patch(
         planId,
         status: parsed.data.status,
         interventionNotes: parsed.data.interventionNotes,
+        closureReason: parsed.data.closureReason,
         actorUserId: req.authUser!.id,
         actorRole: role,
         ipAddress: extractClientIp(req),
       });
       return res.json({ plan });
     } catch (error: unknown) {
+      if (error instanceof DomainValidationError) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
       const message = error instanceof Error ? error.message : 'تعذّر تحديث الخطة العلاجية.';
       return res.status(message.includes('غير مصرح') ? 403 : 400).json({ error: message });
     }

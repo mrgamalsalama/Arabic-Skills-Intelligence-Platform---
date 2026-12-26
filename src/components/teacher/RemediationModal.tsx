@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient.ts';
 import { ERROR_TYPE_LABELS, ERROR_TYPES, type ErrorType } from '../../shared/questions.ts';
@@ -37,6 +38,21 @@ export function RemediationModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose, submitting]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!studentId || !skillId) {
@@ -62,13 +78,26 @@ export function RemediationModal({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-slate-900/40" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-xl bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="remediation-modal-title"
+    >
+      <div
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+        onClick={() => {
+          if (!submitting) onClose();
+        }}
+      />
+      <div className="relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-2xl">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
-            <h2 className="font-display text-lg font-bold text-slate-900">
+            <h2
+              id="remediation-modal-title"
+              className="font-display text-lg font-bold text-slate-900"
+            >
               إنشاء خطة علاجية وتأسيسية موجهة
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -198,7 +227,7 @@ export function RemediationModal({
               maxLength={1000}
               value={interventionNotes}
               onChange={(e) => setInterventionNotes(e.target.value)}
-              placeholder="مثال: راجع القاعدة الأساسية أولًا ثم أجب عن ٤ تدريبات قصيرة بتدرّج هادئ."
+              placeholder="مثال: راجع المهارة الأساسية أولًا ثم أجب عن 4 تدريبات قصيرة بتدرّج هادئ."
               className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg resize-none"
             />
           </div>
@@ -223,4 +252,10 @@ export function RemediationModal({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') {
+    return modalContent;
+  }
+
+  return createPortal(modalContent, document.body);
 }

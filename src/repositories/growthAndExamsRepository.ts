@@ -43,6 +43,16 @@ import {
   type WeeklyStudentActivityInput,
 } from '../shared/growthAndExams.ts';
 import type { UserRole } from '../shared/rbac.ts';
+import {
+  assertMandatoryIdempotencyKey,
+  assertValidPlanType,
+  computeDispatchRequestFingerprint,
+  IdempotencyConflictError,
+  LEGACY_OPEN_REMEDIATION_STATUSES,
+  parseValidatedScore,
+} from '../shared/remediationValidation.ts';
+import { resolvePrimaryPrerequisiteSkillId } from './studentIdentity.ts';
+import { auditLogs } from '../db/schema.ts';
 
 function toNum(v: string | number | null | undefined, fallback = 0): number {
   if (v === null || v === undefined) return fallback;
@@ -244,7 +254,7 @@ export async function getDifferentiatedGroupingSuggestions(params: {
               and(
                 eq(remediationPlans.organizationId, params.organizationId),
                 inArray(remediationPlans.studentId, studentIds),
-                eq(remediationPlans.status, 'active')
+                inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
               )
             )
         )
@@ -405,6 +415,7 @@ export async function dispatchDifferentiatedInterventionBatch(params: {
   batchTitle: string;
   dueAt: Date | null;
   createAssignments: boolean;
+  idempotencyKey: string;
   groups: Array<{
     groupNameAr: string;
     groupType: 'remediation' | 'reinforcement' | 'enrichment';
@@ -421,7 +432,10 @@ export async function dispatchDifferentiatedInterventionBatch(params: {
   batch: InterventionBatchHistoryDto;
   remediationPlansCreated: number;
   assignmentsCreated: number;
+  idempotentReplay: boolean;
 }> {
+  const normalizedKey = assertMandatoryIdempotencyKey(params.idempotencyKey);
+
   const cls = await verifyClassroomAccess({
     organizationId: params.organizationId,
     classroomId: params.classroomId,
@@ -462,70 +476,163 @@ export async function dispatchDifferentiatedInterventionBatch(params: {
     fallbackTeacherId: cls.teacherId,
   });
 
-  let remediationPlansCreated = 0;
-  let assignmentsCreated = 0;
-  const groupsSummary: Array<Record<string, unknown>> = [];
+  const normalizedGroupsForFingerprint = params.groups.map((g) => ({
+    groupNameAr: g.groupNameAr.trim(),
+    groupType: assertValidPlanType(g.groupType),
+    targetSkillId: g.targetSkillId,
+    dominantErrorType: g.dominantErrorType || 'rule_application',
+    instructionsAr: g.instructionsAr.trim(),
+    targetMasteryScore: g.targetMasteryScore,
+    studentIds: Array.from(new Set(g.studentIds)).sort((a, b) => a - b),
+  }));
 
-  for (const grp of params.groups) {
-    const cleanStudentIds = Array.from(
-      new Set(grp.studentIds.filter((sid) => validStudentSet.has(sid)))
+  const requestFingerprint = computeDispatchRequestFingerprint({
+    organizationId: params.organizationId,
+    classroomId: cls.id,
+    batchTitle: params.batchTitle.trim(),
+    dueAt: params.dueAt ? params.dueAt.toISOString() : null,
+    createAssignments: params.createAssignments,
+    groups: normalizedGroupsForFingerprint,
+  });
+
+  // Pre-resolve primary prerequisite per target skill outside transaction
+  const primaryPrereqBySkill = new Map<number, number | null>();
+  for (const sid of skillIds) {
+    primaryPrereqBySkill.set(sid, await resolvePrimaryPrerequisiteSkillId(sid));
+  }
+
+  return await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`intervention:${params.organizationId}:${cls.id}`}))`
     );
-    if (cleanStudentIds.length === 0) continue;
-    const skillTitle = skillTitleById.get(grp.targetSkillId);
-    if (!skillTitle) continue;
 
-    // 1. Create remediation plans for remediation/reinforcement groups (skip if already active for same student+skill)
-    for (const sid of cleanStudentIds) {
-      const existingPlan = await withDbRetry(() =>
-        db
-          .select({ id: remediationPlans.id })
-          .from(remediationPlans)
+    const [existingBatch] = await tx
+      .select()
+      .from(interventionBatches)
+      .where(
+        and(
+          eq(interventionBatches.organizationId, params.organizationId),
+          eq(interventionBatches.dispatchIdempotencyKey, normalizedKey)
+        )
+      )
+      .limit(1);
+
+    if (existingBatch) {
+      if (
+        existingBatch.dispatchRequestFingerprint &&
+        existingBatch.dispatchRequestFingerprint !== requestFingerprint
+      ) {
+        throw new IdempotencyConflictError();
+      }
+
+      const rawSummary = Array.isArray(existingBatch.groupsSummaryJson)
+        ? (existingBatch.groupsSummaryJson as Array<Record<string, unknown>>)
+        : [];
+      return {
+        batch: {
+          id: existingBatch.id,
+          classroomId: existingBatch.classroomId,
+          batchTitle: existingBatch.batchTitle,
+          groupsCount: rawSummary.length,
+          remediationPlansCreated: existingBatch.remediationPlansCreated,
+          assignmentsCreated: existingBatch.assignmentsCreated,
+          createdAt: existingBatch.createdAt.toISOString(),
+          groupsSummary: rawSummary.map((g) => ({
+            groupNameAr: String(g.groupNameAr ?? ''),
+            groupType: String(g.groupType ?? 'remediation'),
+            targetSkillTitle: String(g.targetSkillTitle ?? ''),
+            studentCount: Number(g.studentCount ?? 0),
+          })),
+        },
+        remediationPlansCreated: existingBatch.remediationPlansCreated,
+        assignmentsCreated: existingBatch.assignmentsCreated,
+        idempotentReplay: true,
+      };
+    }
+
+    const now = new Date();
+    const [insertedBatch] = await tx
+      .insert(interventionBatches)
+      .values({
+        organizationId: params.organizationId,
+        classroomId: cls.id,
+        createdByUserId: params.actorUserId,
+        batchTitle: params.batchTitle,
+        dispatchIdempotencyKey: normalizedKey,
+        dispatchRequestFingerprint: requestFingerprint,
+        groupsSummaryJson: [],
+        remediationPlansCreated: 0,
+        assignmentsCreated: 0,
+      })
+      .returning();
+
+    let remediationPlansCreated = 0;
+    let assignmentsCreated = 0;
+    const groupsSummary: Array<Record<string, unknown>> = [];
+
+    for (let idx = 0; idx < params.groups.length; idx++) {
+      const grp = params.groups[idx];
+      const planType = assertValidPlanType(grp.groupType);
+      const cleanStudentIds = Array.from(
+        new Set(grp.studentIds.filter((sid) => validStudentSet.has(sid)))
+      );
+      if (cleanStudentIds.length === 0) continue;
+      const skillTitle = skillTitleById.get(grp.targetSkillId);
+      if (!skillTitle) continue;
+
+      const prereqSkillId = primaryPrereqBySkill.get(grp.targetSkillId) ?? null;
+
+      // 1. Atomically create plans per (org, student, skill, planType) linked to this batch
+      for (const sid of cleanStudentIds) {
+        const [masteryRow] = await tx
+          .select({
+            masteryScore: studentSkillMastery.masteryScore,
+            attemptsCount: studentSkillMastery.attemptsCount,
+          })
+          .from(studentSkillMastery)
           .where(
             and(
-              eq(remediationPlans.organizationId, params.organizationId),
-              eq(remediationPlans.studentId, sid),
-              eq(remediationPlans.skillId, grp.targetSkillId),
-              eq(remediationPlans.status, 'active')
+              eq(studentSkillMastery.organizationId, params.organizationId),
+              eq(studentSkillMastery.studentId, sid),
+              eq(studentSkillMastery.skillId, grp.targetSkillId)
             )
           )
-          .limit(1)
-      );
+          .limit(1);
 
-      if (existingPlan.length === 0) {
-        const [masteryRow] = await withDbRetry(() =>
-          db
-            .select({ masteryScore: studentSkillMastery.masteryScore })
-            .from(studentSkillMastery)
-            .where(
-              and(
-                eq(studentSkillMastery.organizationId, params.organizationId),
-                eq(studentSkillMastery.studentId, sid),
-                eq(studentSkillMastery.skillId, grp.targetSkillId)
-              )
-            )
-            .limit(1)
-        );
+        const hasPriorAttempts = Boolean(masteryRow && masteryRow.attemptsCount > 0);
+        const validatedPreScore = hasPriorAttempts
+          ? parseValidatedScore(masteryRow!.masteryScore, 'preScore')
+          : null;
 
-        await withDbRetry(() =>
-          db.insert(remediationPlans).values({
+        const insertedPlans = await tx
+          .insert(remediationPlans)
+          .values({
             organizationId: params.organizationId,
             studentId: sid,
             skillId: grp.targetSkillId,
+            planType,
+            interventionBatchId: insertedBatch.id,
+            prerequisiteSkillId: prereqSkillId,
             triggerErrorType: grp.dominantErrorType || 'rule_application',
             assignedByUserId: params.actorUserId,
             status: 'active',
             interventionNotes: `[${grp.groupNameAr}] ${grp.instructionsAr}`,
-            preScore: masteryRow ? masteryRow.masteryScore : '0',
+            preScore: validatedPreScore,
+            preScoreSource: validatedPreScore !== null ? 'prior_mastery' : 'none',
+            preScoreLockedAt: validatedPreScore !== null ? now : null,
+            closureType: null,
+            closureReason: null,
           })
-        );
-        remediationPlansCreated += 1;
-      }
-    }
+          .onConflictDoNothing()
+          .returning({ id: remediationPlans.id });
 
-    // 2. Optionally create targeted group assignment + submissions strictly for this group's students
-    if (params.createAssignments && teacherId) {
-      const [insertedAssignment] = await withDbRetry(() =>
-        db
+        remediationPlansCreated += insertedPlans.length;
+      }
+
+      // 2. Optionally create targeted group assignment + submissions strictly for this group's students
+      if (params.createAssignments && teacherId) {
+        const assignmentIdempotencyKey = `${normalizedKey}:g${idx}:${grp.targetSkillId}`;
+        const insertedAssignments = await tx
           .insert(assignments)
           .values({
             organizationId: params.organizationId,
@@ -537,14 +644,16 @@ export async function dispatchDifferentiatedInterventionBatch(params: {
             targetMasteryScore: grp.targetMasteryScore,
             dueAt: params.dueAt,
             status: 'active',
+            dispatchIdempotencyKey: assignmentIdempotencyKey,
+            dispatchRequestFingerprint: requestFingerprint,
           })
-          .returning({ id: assignments.id })
-      );
+          .onConflictDoNothing()
+          .returning({ id: assignments.id });
 
-      if (insertedAssignment) {
-        assignmentsCreated += 1;
-        await withDbRetry(() =>
-          db
+        const insertedAssignment = insertedAssignments[0];
+        if (insertedAssignment) {
+          assignmentsCreated += 1;
+          await tx
             .insert(assignmentSubmissions)
             .values(
               cleanStudentIds.map((sid) => ({
@@ -554,70 +663,67 @@ export async function dispatchDifferentiatedInterventionBatch(params: {
                 status: 'not_started',
               }))
             )
-            .onConflictDoNothing()
-        );
+            .onConflictDoNothing();
+        }
       }
+
+      groupsSummary.push({
+        groupNameAr: grp.groupNameAr,
+        groupType: planType,
+        targetSkillId: grp.targetSkillId,
+        targetSkillTitle: skillTitle,
+        studentCount: cleanStudentIds.length,
+      });
     }
 
-    groupsSummary.push({
-      groupNameAr: grp.groupNameAr,
-      groupType: grp.groupType,
-      targetSkillId: grp.targetSkillId,
-      targetSkillTitle: skillTitle,
-      studentCount: cleanStudentIds.length,
-    });
-  }
-
-  const [insertedBatch] = await withDbRetry(() =>
-    db
-      .insert(interventionBatches)
-      .values({
-        organizationId: params.organizationId,
-        classroomId: cls.id,
-        createdByUserId: params.actorUserId,
-        batchTitle: params.batchTitle,
+    const [updatedBatch] = await tx
+      .update(interventionBatches)
+      .set({
         groupsSummaryJson: groupsSummary,
         remediationPlansCreated,
         assignmentsCreated,
       })
-      .returning()
-  );
+      .where(eq(interventionBatches.id, insertedBatch.id))
+      .returning();
 
-  void recordAuditLog({
-    organizationId: params.organizationId,
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: 'intervention_batch.dispatched',
-    resourceType: 'intervention_batches',
-    resourceId: String(insertedBatch.id),
-    metadataJson: {
-      classroomId: cls.id,
-      groupsCount: groupsSummary.length,
+    await tx.insert(auditLogs).values({
+      organizationId: params.organizationId,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: 'intervention_batch.dispatched',
+      resourceType: 'intervention_batches',
+      resourceId: String(updatedBatch.id),
+      metadataJson: {
+        classroomId: cls.id,
+        idempotencyKey: normalizedKey,
+        groupsCount: groupsSummary.length,
+        remediationPlansCreated,
+        assignmentsCreated,
+      },
+      ipAddress: params.ipAddress,
+    });
+
+    return {
+      batch: {
+        id: updatedBatch.id,
+        classroomId: updatedBatch.classroomId,
+        batchTitle: updatedBatch.batchTitle,
+        groupsCount: groupsSummary.length,
+        remediationPlansCreated,
+        assignmentsCreated,
+        createdAt: updatedBatch.createdAt.toISOString(),
+        groupsSummary: groupsSummary.map((g) => ({
+          groupNameAr: String(g.groupNameAr ?? ''),
+          groupType: String(g.groupType ?? 'remediation'),
+          targetSkillTitle: String(g.targetSkillTitle ?? ''),
+          studentCount: Number(g.studentCount ?? 0),
+        })),
+      },
       remediationPlansCreated,
       assignmentsCreated,
-    },
-    ipAddress: params.ipAddress,
+      idempotentReplay: false,
+    };
   });
-
-  return {
-    batch: {
-      id: insertedBatch.id,
-      classroomId: insertedBatch.classroomId,
-      batchTitle: insertedBatch.batchTitle,
-      groupsCount: groupsSummary.length,
-      remediationPlansCreated,
-      assignmentsCreated,
-      createdAt: insertedBatch.createdAt.toISOString(),
-      groupsSummary: groupsSummary.map((g) => ({
-        groupNameAr: String(g.groupNameAr ?? ''),
-        groupType: String(g.groupType ?? 'remediation'),
-        targetSkillTitle: String(g.targetSkillTitle ?? ''),
-        studentCount: Number(g.studentCount ?? 0),
-      })),
-    },
-    remediationPlansCreated,
-    assignmentsCreated,
-  };
 }
 
 // ============================================================

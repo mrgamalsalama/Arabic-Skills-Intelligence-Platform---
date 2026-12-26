@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Award, CheckCircle2, ClipboardCheck, Compass, GitBranch, Plus, X, XCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  ClipboardCheck,
+  Compass,
+  FileBarChart2,
+  GitBranch,
+  Plus,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { apiClient, type AdaptiveDiagnosticHistoryItemClientDto } from '../../lib/apiClient.ts';
 import { MASTERY_STATUS_LABELS } from '../../shared/mastery.ts';
 import { ERROR_TYPE_LABELS, type ErrorType } from '../../shared/questions.ts';
@@ -8,7 +19,9 @@ import {
   REMEDIATION_STATUS_LABELS,
   SUBMISSION_STATUS_LABELS,
 } from '../../shared/teacherAnalytics.ts';
-import type { TeacherStudentDetailDto } from '../../shared/types.ts';
+import type { StudentHolisticImpactDto, TeacherStudentDetailDto } from '../../shared/types.ts';
+import { IndividualInterventionImpactModal } from '../shared/IndividualInterventionImpactModal.tsx';
+import { StudentFluencyAndWritingSection } from '../shared/StudentFluencyAndWritingSection.tsx';
 
 interface StudentDiagnosticDrawerProps {
   organizationId: number;
@@ -28,6 +41,8 @@ export function StudentDiagnosticDrawer({
   onCreateRemediation,
 }: StudentDiagnosticDrawerProps) {
   const [detail, setDetail] = useState<TeacherStudentDetailDto | null>(null);
+  const [holisticImpact, setHolisticImpact] = useState<StudentHolisticImpactDto | null>(null);
+  const [showImpactModal, setShowImpactModal] = useState(false);
   const [adaptiveSessions, setAdaptiveSessions] = useState<
     AdaptiveDiagnosticHistoryItemClientDto[]
   >([]);
@@ -38,6 +53,8 @@ export function StudentDiagnosticDrawer({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setHolisticImpact(null);
+    setShowImpactModal(false);
     Promise.all([
       apiClient.getTeacherStudentDetail(organizationId, classroomId, studentId),
       apiClient
@@ -46,11 +63,15 @@ export function StudentDiagnosticDrawer({
           studentProfileId: studentId,
         })
         .catch(() => ({ sessions: [] })),
+      apiClient
+        .getStudentHolisticImpact(organizationId, studentId)
+        .catch(() => ({ impact: null })),
     ])
-      .then(([res, adaptiveRes]) => {
+      .then(([res, adaptiveRes, holisticRes]) => {
         if (cancelled) return;
         setDetail(res.detail);
         setAdaptiveSessions(adaptiveRes.sessions);
+        setHolisticImpact(holisticRes.impact);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -102,6 +123,16 @@ export function StudentDiagnosticDrawer({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {holisticImpact && (
+              <button
+                type="button"
+                onClick={() => setShowImpactModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileBarChart2 className="w-3.5 h-3.5" />
+                <span>بطاقة الأثر (A4)</span>
+              </button>
+            )}
             {detail && canManageRemediation && (
               <button
                 type="button"
@@ -280,6 +311,11 @@ export function StudentDiagnosticDrawer({
                 )}
               </section>
 
+              {/* Oral Reading Fluency (WCPM) & Longitudinal Writing Portfolio */}
+              {holisticImpact && (
+                <StudentFluencyAndWritingSection impact={holisticImpact} compact />
+              )}
+
               {/* Adaptive Diagnostic Root-Cause Map */}
               {adaptiveSessions[0]?.report && (
                 <section className="space-y-3">
@@ -412,6 +448,14 @@ export function StudentDiagnosticDrawer({
           ) : null}
         </div>
       </aside>
+
+      {showImpactModal && holisticImpact && (
+        <IndividualInterventionImpactModal
+          impact={holisticImpact}
+          viewerRoleLabelAr="بوابة المعلم والإشراف"
+          onClose={() => setShowImpactModal(false)}
+        />
+      )}
     </div>
   );
 }

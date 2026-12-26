@@ -20,11 +20,11 @@ import {
 import type { ExecutiveReportDto } from '../../shared/types.ts';
 
 const GRADE_BAND_OPTIONS: Array<{ value: GradeBandFilter; label: string }> = [
-  { value: 'all', label: 'جميع المراحل (١–١٢)' },
-  { value: '1-3', label: 'الصفوف الأولية (١–٣)' },
-  { value: '4-6', label: 'الصفوف العليا الابتدائية (٤–٦)' },
-  { value: '7-9', label: 'المرحلة المتوسطة (٧–٩)' },
-  { value: '10-12', label: 'المرحلة الثانوية (١٠–١٢)' },
+  { value: 'all', label: 'جميع المراحل (1–12)' },
+  { value: '1-3', label: 'الصفوف الأولية (1–3)' },
+  { value: '4-6', label: 'الصفوف العليا الابتدائية (4–6)' },
+  { value: '7-9', label: 'المرحلة المتوسطة (7–9)' },
+  { value: '10-12', label: 'المرحلة الثانوية (10–12)' },
 ];
 
 export function ExecutiveReportsView() {
@@ -162,7 +162,7 @@ export function ExecutiveReportsView() {
                 <Users className="w-4 h-4 text-[#0F5C5C]" />
               </div>
               <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {report.kpis.activeStudents} / {report.kpis.totalStudents}
+                {report.kpis.activeStudents} من {report.kpis.totalStudents}
               </div>
               <div className="text-xs text-slate-500 mt-1 tabular-nums">
                 فصول: {report.kpis.totalClassrooms} · معلمون: {report.kpis.totalTeachers}
@@ -203,8 +203,9 @@ export function ExecutiveReportsView() {
                 <TrendingUp className="w-4 h-4 text-[#B45309]" />
               </div>
               <div className="font-display text-2xl font-bold text-slate-900 tabular-nums">
-                {report.remediationImpact.averageMasteryGain >= 0 ? '+' : ''}
-                {report.remediationImpact.averageMasteryGain}%
+                {report.remediationImpact.averageMasteryGain !== null
+                  ? `${report.remediationImpact.averageMasteryGain >= 0 ? '+' : ''}${report.remediationImpact.averageMasteryGain}%`
+                  : '—'}
               </div>
               <div className="text-xs text-slate-500 mt-1 tabular-nums">
                 مكتملة: {report.remediationImpact.completedPlans} من{' '}
@@ -357,19 +358,25 @@ export function ExecutiveReportsView() {
                 <div className="p-3.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
                   <div className="text-slate-500 mb-1">متوسط الإتقان قبل العلاج</div>
                   <div className="font-display text-lg font-bold text-slate-900">
-                    {report.remediationImpact.averagePreScore}%
+                    {report.remediationImpact.averagePreScore !== null
+                      ? `${report.remediationImpact.averagePreScore}%`
+                      : '—'}
                   </div>
                 </div>
                 <div className="p-3.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
                   <div className="text-slate-500 mb-1">متوسط الإتقان بعد العلاج</div>
                   <div className="font-display text-lg font-bold text-[#15803D]">
-                    {report.remediationImpact.averagePostScore}%
+                    {report.remediationImpact.averagePostScore !== null
+                      ? `${report.remediationImpact.averagePostScore}%`
+                      : '—'}
                   </div>
                 </div>
                 <div className="p-3.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
                   <div className="text-slate-500 mb-1">نسبة إتمام الخطط</div>
                   <div className="font-display text-lg font-bold text-slate-900">
-                    {report.remediationImpact.completionRate}%
+                    {report.remediationImpact.totalPlans > 0
+                      ? `${report.remediationImpact.completionRate}%`
+                      : '—'}
                   </div>
                 </div>
                 <div className="p-3.5 rounded-lg bg-[#F7F9FA] border border-slate-200/80">
@@ -392,8 +399,8 @@ export function ExecutiveReportsView() {
                   <div className="flex items-center justify-between">
                     <span>أسئلة معتمدة ومنشورة للطلاب</span>
                     <span className="font-semibold text-[#15803D]">
-                      {report.questionBankQuality.publishedApprovedCount} /{' '}
-                      {report.questionBankQuality.totalQuestions}
+                      {report.questionBankQuality.publishedApprovedCount.toLocaleString('en-US')} من{' '}
+                      {report.questionBankQuality.totalQuestions.toLocaleString('en-US')}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -462,7 +469,7 @@ export function ExecutiveReportsView() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-medium text-[#0F5C5C]">
-                    تقرير جاهز للأسبوع الدراسي الأول · مبني على الاختبار التشخيصي السريع (٥ دقائق)
+                    تقرير جاهز للأسبوع الدراسي الأول · مبني على الاختبار التشخيصي السريع (5 دقائق)
                   </p>
                   <h2 className="font-display text-base font-bold text-slate-900 mt-0.5">
                     ملخّص التشخيص الأولي وخريطة الفجوات على مستوى المدرسة
@@ -470,14 +477,18 @@ export function ExecutiveReportsView() {
                 </div>
                 <div className="text-xs text-slate-600 tabular-nums">
                   أتمّ التشخيص: <strong>{diagSummary.assessedStudentsCount}</strong> من{' '}
-                  <strong>{diagSummary.totalStudentsInOrg}</strong> طالب ({diagSummary.completionRatePct}%) ·
-                  المتوسط العام: <strong>{diagSummary.averageScore}%</strong>
+                  <strong>{diagSummary.totalStudentsInOrg}</strong> طالب (
+                  {diagSummary.totalStudentsInOrg > 0 ? `${diagSummary.completionRatePct}%` : '—'}) ·
+                  المتوسط العام:{' '}
+                  <strong>
+                    {diagSummary.assessedStudentsCount > 0 ? `${diagSummary.averageScore}%` : '—'}
+                  </strong>
                 </div>
               </div>
 
               {diagSummary.assessedStudentsCount === 0 ? (
                 <p className="text-sm text-slate-500">
-                  لم يُتمّ أي طالب الاختبار التشخيصي الأولي بعد؛ فور إكماله من تبويب «التشخيص (٥ دقائق)»
+                  لم يُكمل أي طالب الاختبار التشخيصي الأول بعد؛ فور إكماله من تبويب «التشخيص (5 دقائق)»
                   ستظهر خريطة الفجوات المدرسية هنا تلقائيًا.
                 </p>
               ) : (

@@ -10,7 +10,9 @@ export type NotificationCategory =
   | 'assignment'
   | 'question_review'
   | 'privacy_retention'
-  | 'parent_report';
+  | 'parent_report'
+  | 'remediation_plan'
+  | 'intervention_batch';
 
 export interface PlatformNotificationItemDto {
   key: string;

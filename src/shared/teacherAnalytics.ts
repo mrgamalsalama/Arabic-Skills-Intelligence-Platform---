@@ -6,6 +6,22 @@ export type SubmissionStatus = 'not_started' | 'in_progress' | 'submitted' | 're
 export type RemediationStatus = 'active' | 'in_progress' | 'completed' | 'dismissed';
 export type StudentAttentionLevel = 'needs_intervention' | 'watch' | 'on_track' | 'not_started';
 
+export function formatArabicStudentsCount(count: number): string {
+  if (count <= 0) return 'لا يوجد طلاب مسكَّنون بعد';
+  if (count === 1) return 'طالب واحد';
+  if (count === 2) return 'طالبان';
+  if (count <= 10) return `${count} طلاب`;
+  return `${count} طالبًا`;
+}
+
+export function formatArabicClassroomsCount(count: number): string {
+  if (count <= 0) return 'لا توجد فصول';
+  if (count === 1) return 'فصل واحد';
+  if (count === 2) return 'فصلان';
+  if (count <= 10) return `${count} فصول`;
+  return `${count} فصلًا`;
+}
+
 export const ASSIGNMENT_STATUS_LABELS: Record<
   AssignmentStatus,
   { labelAr: string; tone: 'slate' | 'teal' | 'emerald' }
@@ -26,11 +42,12 @@ export const SUBMISSION_STATUS_LABELS: Record<
 };
 
 export const REMEDIATION_STATUS_LABELS: Record<
-  RemediationStatus,
+  RemediationStatus | 'pending',
   { labelAr: string; tone: 'amber' | 'azure' | 'emerald' | 'slate' }
 > = {
   active: { labelAr: 'مقترحة / نشطة', tone: 'amber' },
   in_progress: { labelAr: 'قيد التنفيذ', tone: 'azure' },
+  pending: { labelAr: 'قيد الانتظار (تاريخية)', tone: 'amber' },
   completed: { labelAr: 'مكتملة بنجاح', tone: 'emerald' },
   dismissed: { labelAr: 'مؤرشفة', tone: 'slate' },
 };

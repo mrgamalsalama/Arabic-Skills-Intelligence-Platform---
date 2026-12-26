@@ -22,6 +22,7 @@ import { CreateSkillUnitModal } from './CreateSkillUnitModal.tsx';
 
 interface SkillUnitsSectionProps {
   trackTypeFilter?: string;
+  totalPublishedSkills?: number;
   onLaunchMicroSkill?: (skillId: number, sessionType: SessionType) => void;
   onOpenSkillsMap?: (subjectCode?: string) => void;
   onOpenUnitQuestions?: (unitId: number) => void;
@@ -41,6 +42,7 @@ function formatStepIndex(n: number): string {
 
 export function SkillUnitsSection({
   trackTypeFilter,
+  totalPublishedSkills,
   onLaunchMicroSkill,
   onOpenSkillsMap,
   onOpenUnitQuestions,
@@ -237,8 +239,13 @@ export function SkillUnitsSection({
           </div>
           {units.length > 0 && (
             <p className="text-xs text-slate-500 tabular-nums">
-              {units.length} وحدة منهجية متسلسلة · {totalMicroSkillsAcrossUnits} مهارة مصغّرة ·{' '}
-              {totalMasteredUnits} / {units.length} وحدات متقنة
+              {units.length} وحدة منهجية متسلسلة ·{' '}
+              {!trackTypeFilter &&
+              typeof totalPublishedSkills === 'number' &&
+              totalPublishedSkills > 0
+                ? `${totalPublishedSkills} مهارة`
+                : `${totalMicroSkillsAcrossUnits} مهارة مصغّرة`}{' '}
+              · {totalMasteredUnits} من {units.length} وحدات متقنة
             </p>
           )}
         </div>

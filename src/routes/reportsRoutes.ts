@@ -12,6 +12,7 @@ import { assignStudentGuardian } from '../repositories/organizationsRepository.t
 import {
   getExecutiveReport,
   getParentPortalDashboard,
+  getStudentHolisticImpactProfile,
 } from '../repositories/reportsRepository.ts';
 import type { GradeBandFilter } from '../shared/reportsAnalytics.ts';
 
@@ -116,6 +117,40 @@ reportsRouter.get(
       return res.json({ report });
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'تعذّر تحميل التقرير المؤسسي.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+// 4. Student Holistic Impact Profile (Oral Fluency WCPM + Writing Portfolio + Unified Intervention Impact Cards)
+reportsRouter.get(
+  '/students/:studentId/holistic-impact',
+  requireAuth,
+  requireTenantAccess,
+  async (req: AuthRequest, res) => {
+    const studentId = Number(req.params.studentId);
+    if (!Number.isInteger(studentId) || studentId <= 0) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح.' });
+    }
+
+    try {
+      const impact = await getStudentHolisticImpactProfile({
+        organizationId: req.tenant!.organizationId,
+        studentId,
+        actorUserId: req.authUser!.id,
+        actorRole: req.tenant!.role,
+      });
+
+      if (!impact) {
+        return res.status(403).json({
+          error: 'تعذّر الوصول لملف الطالب أو أن الطالب غير مرتبط بنطاق صلاحياتك داخل هذه المؤسسة.',
+        });
+      }
+
+      return res.json({ impact });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'تعذّر تحميل ملف أثر التدخل والطلاقة والكتابة.';
       return res.status(500).json({ error: message });
     }
   }

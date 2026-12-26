@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Compass,
   Copy,
+  FileBarChart2,
   HeartHandshake,
   Printer,
   RefreshCw,
@@ -18,16 +19,23 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { apiClient } from '../../lib/apiClient.ts';
-import type {
-  MasarParentChildReportDto,
-  MasarPrintableStudentReportDto,
+import {
+  MASAR_NORMS_DISCLAIMER_AR,
+  type MasarParentChildReportDto,
+  type MasarPrintableStudentReportDto,
 } from '../../shared/masar.ts';
 import { ROLE_METADATA } from '../../shared/rbac.ts';
-import type { ParentChildSummaryDto, ParentPortalDashboardDto } from '../../shared/types.ts';
+import type {
+  ParentChildSummaryDto,
+  ParentPortalDashboardDto,
+  StudentHolisticImpactDto,
+} from '../../shared/types.ts';
 import { MasarStudentA4ReportModal } from '../masar/MasarPrintableReportModal.tsx';
 import { MasarGrowthGoalCard } from '../masar/MasarGrowthGoalCard.tsx';
 import { ParentWeeklyDigestCard } from '../parent/ParentWeeklyDigestCard.tsx';
 import { ParentHomeMicroActivitiesCard } from '../parent/ParentHomeMicroActivitiesCard.tsx';
+import { IndividualInterventionImpactModal } from '../shared/IndividualInterventionImpactModal.tsx';
+import { StudentFluencyAndWritingSection } from '../shared/StudentFluencyAndWritingSection.tsx';
 import type { NavSection } from './OverviewView.tsx';
 
 interface ParentPortalViewProps {
@@ -64,6 +72,8 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
   const [masarChildren, setMasarChildren] = useState<MasarParentChildReportDto[]>([]);
   const [printableMasar, setPrintableMasar] = useState<MasarPrintableStudentReportDto | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
+  const [holisticImpact, setHolisticImpact] = useState<StudentHolisticImpactDto | null>(null);
+  const [showImpactModal, setShowImpactModal] = useState(false);
 
   const handleCopyCode = (code: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -114,6 +124,30 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
     void loadDashboard();
   }, [loadDashboard]);
 
+  const activeChild: ParentChildSummaryDto | null =
+    dashboard?.children.find((c) => c.studentId === selectedStudentId) ??
+    dashboard?.children[0] ??
+    null;
+
+  useEffect(() => {
+    if (!activeOrgId || !activeChild?.studentId) {
+      setHolisticImpact(null);
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .getStudentHolisticImpact(activeOrgId, activeChild.studentId)
+      .then((res) => {
+        if (!cancelled) setHolisticImpact(res.impact);
+      })
+      .catch(() => {
+        if (!cancelled) setHolisticImpact(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrgId, activeChild?.studentId]);
+
   if (!activeOrgId) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-600">
@@ -121,11 +155,6 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
       </div>
     );
   }
-
-  const activeChild: ParentChildSummaryDto | null =
-    dashboard?.children.find((c) => c.studentId === selectedStudentId) ??
-    dashboard?.children[0] ??
-    null;
 
   return (
     <div className="space-y-8">
@@ -244,8 +273,20 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                     {activeChild.guardianName ? ` · ولي الأمر: ${activeChild.guardianName}` : ''}
                   </p>
                 </div>
-                <div className="text-xs text-slate-500 tabular-nums">
-                  آخر نشاط تدريبي: {formatDateAr(activeChild.lastActivityAt)}
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-slate-500 tabular-nums">
+                    آخر نشاط تدريبي: {formatDateAr(activeChild.lastActivityAt)}
+                  </div>
+                  {holisticImpact && (
+                    <button
+                      type="button"
+                      onClick={() => setShowImpactModal(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0F5C5C] hover:bg-[#0B4747] rounded-lg transition-colors cursor-pointer"
+                    >
+                      <FileBarChart2 className="w-4 h-4" />
+                      <span>بطاقة قياس أثر التدخل الموحّدة (A4)</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -260,6 +301,9 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                 organizationId={activeOrgId}
                 studentId={activeChild.studentId}
               />
+
+              {/* Oral Reading Fluency (WCPM) & Longitudinal Writing Portfolio */}
+              {holisticImpact && <StudentFluencyAndWritingSection impact={holisticImpact} />}
 
               {/* 4 Encouraging KPI Cards */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -743,6 +787,9 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
                         }}
                       />
                     </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-slate-100">
+                      {MASAR_NORMS_DISCLAIMER_AR}
+                    </p>
                   </section>
                 );
               })()}
@@ -755,6 +802,14 @@ export function ParentPortalView({ onNavigate }: ParentPortalViewProps) {
         <MasarStudentA4ReportModal
           report={printableMasar}
           onClose={() => setPrintableMasar(null)}
+        />
+      )}
+
+      {showImpactModal && holisticImpact && (
+        <IndividualInterventionImpactModal
+          impact={holisticImpact}
+          viewerRoleLabelAr="بوابة ولي الأمر"
+          onClose={() => setShowImpactModal(false)}
         />
       )}
     </div>

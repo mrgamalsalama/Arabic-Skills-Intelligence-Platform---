@@ -20,6 +20,10 @@ import {
 } from '../repositories/growthAndExamsRepository.ts';
 import { validateCognitiveDistribution } from '../shared/growthAndExams.ts';
 import { hasEffectivePermission, type Permission, type UserRole } from '../shared/rbac.ts';
+import {
+  assertMandatoryIdempotencyKey,
+  DomainValidationError,
+} from '../shared/remediationValidation.ts';
 
 const growthAndExamsRouter = Router({ mergeParams: true });
 const mutationLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 45 });
@@ -82,6 +86,7 @@ const dispatchBatchSchema = z.object({
   batchTitle: z.string().trim().min(3, 'عنوان الدفعة العلاجية مطلوب.').max(120),
   dueAt: z.string().optional().nullable(),
   createAssignments: z.boolean().default(true),
+  idempotencyKey: z.string().trim().optional(),
   groups: z
     .array(
       z.object({
@@ -116,6 +121,16 @@ growthAndExamsRouter.post(
     }
 
     try {
+      const headerKey =
+        typeof req.headers['idempotency-key'] === 'string'
+          ? req.headers['idempotency-key']
+          : typeof req.headers['x-idempotency-key'] === 'string'
+            ? req.headers['x-idempotency-key']
+            : undefined;
+      const idempotencyKey = assertMandatoryIdempotencyKey(
+        parsed.data.idempotencyKey ?? headerKey
+      );
+
       const dueAt = parseOptionalDate(parsed.data.dueAt);
       const result = await dispatchDifferentiatedInterventionBatch({
         organizationId: req.tenant!.organizationId,
@@ -123,13 +138,17 @@ growthAndExamsRouter.post(
         batchTitle: parsed.data.batchTitle,
         dueAt,
         createAssignments: parsed.data.createAssignments,
+        idempotencyKey,
         groups: parsed.data.groups,
         actorUserId: req.authUser!.id,
         actorRole: req.tenant!.role,
         ipAddress: extractClientIp(req),
       });
-      return res.status(201).json(result);
+      return res.status(result.idempotentReplay ? 200 : 201).json(result);
     } catch (error: unknown) {
+      if (error instanceof DomainValidationError) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
       const message = error instanceof Error ? error.message : 'تعذّر إسناد الدفعة العلاجية.';
       const status = message.includes('غير مصرح') ? 403 : 400;
       return res.status(status).json({ error: message });

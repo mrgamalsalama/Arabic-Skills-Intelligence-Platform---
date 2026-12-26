@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   extractClientIp,
   requireAuth,
+  resolveVerifiedOrgContext,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -106,16 +107,18 @@ const teacherReviewSchema = z.object({
 });
 
 stage2Router.get('/writing/prompts', requireAuth, async (req: AuthRequest, res) => {
-  const organizationId = parseOptionalOrgId(req.query.organizationId);
   try {
-    const actorRole = await resolveActorRole(req, organizationId);
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
     const prompts = await listWritingPromptsForUser({
-      organizationId,
+      organizationId: orgRes.context.organizationId,
       studentId: req.authUser!.id,
     });
     return res.json({
       prompts,
-      canManagePrompts: STAFF_ROLES.has(actorRole),
+      canManagePrompts: STAFF_ROLES.has(orgRes.context.role),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'تعذّر تحميل مهام ورشة الكتابة.';
@@ -205,15 +208,16 @@ stage2Router.post(
     if (!Number.isInteger(submissionId) || submissionId <= 0) {
       return res.status(400).json({ error: 'معرّف المسودة غير صالح.' });
     }
-    const organizationId = parseOptionalOrgId(req.body?.organizationId);
-
     try {
-      const actorRole = await resolveActorRole(req, organizationId);
+      const orgRes = await resolveVerifiedOrgContext(req, req.body?.organizationId);
+      if (!orgRes.ok) {
+        return res.status(orgRes.status).json({ error: orgRes.error });
+      }
       const result = await retryAiRubricForSubmission({
         submissionId,
         studentId: req.authUser!.id,
-        isStaff: STAFF_ROLES.has(actorRole),
-        organizationId,
+        isStaff: STAFF_ROLES.has(orgRes.context.role),
+        organizationId: orgRes.context.organizationId,
       });
       return res.json(result);
     } catch (err) {
@@ -225,7 +229,12 @@ stage2Router.post(
 
 stage2Router.get('/writing/submissions/mine', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
     const submissions = await listWritingSubmissionsForStudent({
+      organizationId: orgRes.context.organizationId,
       studentId: req.authUser!.id,
       limit: 25,
     });
@@ -391,16 +400,18 @@ const createReadingPassageSchema = z.object({
 });
 
 stage2Router.get('/reading/passages', requireAuth, async (req: AuthRequest, res) => {
-  const organizationId = parseOptionalOrgId(req.query.organizationId);
   try {
-    const actorRole = await resolveActorRole(req, organizationId);
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
     const passages = await listReadingPassagesForUser({
-      organizationId,
+      organizationId: orgRes.context.organizationId,
       studentId: req.authUser!.id,
     });
     return res.json({
       passages,
-      canManagePassages: STAFF_ROLES.has(actorRole),
+      canManagePassages: STAFF_ROLES.has(orgRes.context.role),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'تعذّر تحميل نصوص قارئ الفهم القرائي.';

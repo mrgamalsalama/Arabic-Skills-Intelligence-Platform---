@@ -1,28 +1,37 @@
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db, withDbRetry } from '../db/index.ts';
 import {
+  audioDictationAttempts,
   classrooms,
   earlyWarningAlerts,
   enrollments,
   morphologyLabAttempts,
+  oralFluencyAttempts,
   skills,
   studentResponses,
   studentSkillMastery,
   students,
   teachers,
   users,
+  writingPrompts,
+  writingSubmissions,
 } from '../db/schema.ts';
 import {
   ARABIC_MORPHOLOGY_CATALOG,
   evaluateMorphologyAttempt,
   type RootDerivativeNode,
 } from '../shared/arabicMorphology.ts';
+import { WRITING_RUBRIC_CRITERIA } from '../shared/arabicWriting.ts';
 import {
   evaluateEarlyWarningSignals,
   type EarlyWarningAlertType,
   type EarlyWarningSeverity,
+  type StudentDictationDeficitSignal,
+  type StudentOralFluencySignal,
   type StudentTelemetryInput,
+  type StudentWritingDeficitSignal,
 } from '../shared/earlyWarning.ts';
+import { assertValidOrganizationId } from './studentIdentity.ts';
 
 async function syncMorphologySkillMastery(input: {
   userId: number;
@@ -113,7 +122,7 @@ async function syncMorphologySkillMastery(input: {
         studentId: studentProfile.id,
         skillId: skillRow.id,
         masteryScore: clamped.toFixed(2),
-        confidenceLevel: '0.65',
+        confidenceLevel: (isPass ? 55 : 40).toFixed(2),
         attemptsCount: 1,
         correctCount: isPass ? 1 : 0,
         verificationStatus: clamped >= 80 ? 'candidate' : 'in_progress',
@@ -129,12 +138,21 @@ async function syncMorphologySkillMastery(input: {
 // 1. ARABIC MORPHOLOGY & ROOT EXPLORER LAB
 // =============================================================================
 
-export async function listMorphologyCatalogForStudent(input: { studentId: number }) {
+export async function listMorphologyCatalogForStudent(input: {
+  organizationId: number;
+  studentId: number;
+}) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'مختبر الجذور والصرف');
   const attempts = await withDbRetry(() =>
     db
       .select()
       .from(morphologyLabAttempts)
-      .where(eq(morphologyLabAttempts.studentId, input.studentId))
+      .where(
+        and(
+          eq(morphologyLabAttempts.organizationId, orgId),
+          eq(morphologyLabAttempts.studentId, input.studentId)
+        )
+      )
       .orderBy(desc(morphologyLabAttempts.createdAt))
       .limit(120)
   );
@@ -414,11 +432,21 @@ export async function syncAndListEarlyWarningAlerts(input: {
   }
 
   const studentProfileIds = Array.from(studentMap.keys());
+  const studentUserIds = Array.from(
+    new Set(Array.from(studentMap.values()).map((row) => row.studentUserId))
+  );
 
   if (studentProfileIds.length > 0) {
     const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
 
-    const [masteryRows, responseRows] = await Promise.all([
+    const [
+      masteryRows,
+      responseRows,
+      orfRows,
+      writingRows,
+      dictationRows,
+      fallbackDomainSkills,
+    ] = await Promise.all([
       withDbRetry(() =>
         db
           .select({
@@ -463,9 +491,98 @@ export async function syncAndListEarlyWarningAlerts(input: {
           .orderBy(desc(studentResponses.createdAt))
           .limit(3000)
       ),
+      withDbRetry(() =>
+        db
+          .select({
+            studentUserId: oralFluencyAttempts.studentUserId,
+            passageTitleAr: oralFluencyAttempts.passageTitleAr,
+            wcpm: oralFluencyAttempts.wcpm,
+            benchmarkWcpm: oralFluencyAttempts.benchmarkWcpm,
+            accuracyPct: oralFluencyAttempts.accuracyPct,
+            benchmarkStatus: oralFluencyAttempts.benchmarkStatus,
+            createdAt: oralFluencyAttempts.createdAt,
+          })
+          .from(oralFluencyAttempts)
+          .where(
+            and(
+              eq(oralFluencyAttempts.organizationId, input.organizationId),
+              inArray(oralFluencyAttempts.studentUserId, studentUserIds),
+              gte(oralFluencyAttempts.createdAt, sixtyDaysAgo)
+            )
+          )
+          .orderBy(desc(oralFluencyAttempts.createdAt))
+          .limit(1000)
+      ),
+      withDbRetry(() =>
+        db
+          .select({
+            id: writingSubmissions.id,
+            studentUserId: writingSubmissions.studentId,
+            promptTitleAr: writingPrompts.title,
+            targetSkillCode: writingPrompts.targetSkillCode,
+            status: writingSubmissions.status,
+            aiPreliminaryScore: writingSubmissions.aiPreliminaryScore,
+            finalApprovedScore: writingSubmissions.finalApprovedScore,
+            teacherRubricScoresJson: writingSubmissions.teacherRubricScoresJson,
+            aiRubricJson: writingSubmissions.aiRubricJson,
+            createdAt: writingSubmissions.createdAt,
+          })
+          .from(writingSubmissions)
+          .innerJoin(writingPrompts, eq(writingSubmissions.promptId, writingPrompts.id))
+          .where(
+            and(
+              eq(writingSubmissions.organizationId, input.organizationId),
+              inArray(writingSubmissions.studentId, studentUserIds),
+              gte(writingSubmissions.createdAt, sixtyDaysAgo)
+            )
+          )
+          .orderBy(desc(writingSubmissions.createdAt))
+          .limit(1000)
+      ),
+      withDbRetry(() =>
+        db
+          .select({
+            studentUserId: audioDictationAttempts.studentId,
+            accuracyPercent: audioDictationAttempts.accuracyPercent,
+            errorSummaryJson: audioDictationAttempts.errorSummaryJson,
+            createdAt: audioDictationAttempts.createdAt,
+          })
+          .from(audioDictationAttempts)
+          .where(
+            and(
+              eq(audioDictationAttempts.organizationId, input.organizationId),
+              inArray(audioDictationAttempts.studentId, studentUserIds),
+              eq(audioDictationAttempts.mode, 'dictation'),
+              gte(audioDictationAttempts.createdAt, sixtyDaysAgo)
+            )
+          )
+          .orderBy(desc(audioDictationAttempts.createdAt))
+          .limit(1000)
+      ),
+      withDbRetry(() =>
+        db
+          .select({
+            id: skills.id,
+            skillCode: skills.skillCode,
+            title: skills.title,
+          })
+          .from(skills)
+          .where(
+            sql`${skills.skillCode} LIKE 'RD-%' OR ${skills.skillCode} LIKE 'WR-%' OR ${skills.skillCode} LIKE 'SP-%'`
+          )
+          .limit(30)
+      ),
     ]);
 
-    // Group telemetry by studentProfileId
+    const fallbackReadingSkill =
+      fallbackDomainSkills.find((s) => s.skillCode.startsWith('RD-')) ?? null;
+    const fallbackWritingSkill =
+      fallbackDomainSkills.find((s) => s.skillCode.startsWith('WR-')) ?? null;
+    const fallbackSpellingSkill =
+      fallbackDomainSkills.find((s) => s.skillCode.startsWith('SP-')) ?? null;
+    const domainSkillByCode = new Map(fallbackDomainSkills.map((s) => [s.skillCode, s]));
+
+    // Group telemetry by studentProfileId / studentUserId
     const masteryByStudent = new Map<number, typeof masteryRows>();
     for (const m of masteryRows) {
       const arr = masteryByStudent.get(m.studentId) ?? [];
@@ -480,10 +597,34 @@ export async function syncAndListEarlyWarningAlerts(input: {
       responsesByStudent.set(r.studentId, arr);
     }
 
+    const orfByUser = new Map<number, typeof orfRows>();
+    for (const o of orfRows) {
+      const arr = orfByUser.get(o.studentUserId) ?? [];
+      arr.push(o);
+      orfByUser.set(o.studentUserId, arr);
+    }
+
+    const writingByUser = new Map<number, typeof writingRows>();
+    for (const w of writingRows) {
+      const arr = writingByUser.get(w.studentUserId) ?? [];
+      arr.push(w);
+      writingByUser.set(w.studentUserId, arr);
+    }
+
+    const dictationByUser = new Map<number, typeof dictationRows>();
+    for (const d of dictationRows) {
+      const arr = dictationByUser.get(d.studentUserId) ?? [];
+      arr.push(d);
+      dictationByUser.set(d.studentUserId, arr);
+    }
+
     const telemetryList: StudentTelemetryInput[] = studentProfileIds.map((spId) => {
       const info = studentMap.get(spId)!;
       const mList = masteryByStudent.get(spId) ?? [];
       const rList = responsesByStudent.get(spId) ?? [];
+      const uOrf = orfByUser.get(info.studentUserId) ?? [];
+      const uWriting = writingByUser.get(info.studentUserId) ?? [];
+      const uDictation = dictationByUser.get(info.studentUserId) ?? [];
 
       const practicedMastery = mList.filter((m) => m.attemptsCount > 0);
       const averageMasteryScore =
@@ -515,14 +656,16 @@ export async function syncAndListEarlyWarningAlerts(input: {
           : 0;
 
       let lastActivityAt: Date | null = null;
-      for (const m of mList) {
-        if (m.lastPracticeAt && (!lastActivityAt || m.lastPracticeAt > lastActivityAt)) {
-          lastActivityAt = m.lastPracticeAt;
+      const touchActivity = (dt: Date | null | undefined) => {
+        if (dt && (!lastActivityAt || dt > lastActivityAt)) {
+          lastActivityAt = dt;
         }
-      }
-      if (rList[0]?.createdAt && (!lastActivityAt || rList[0].createdAt > lastActivityAt)) {
-        lastActivityAt = rList[0].createdAt;
-      }
+      };
+      for (const m of mList) touchActivity(m.lastPracticeAt);
+      touchActivity(rList[0]?.createdAt);
+      touchActivity(uOrf[0]?.createdAt);
+      touchActivity(uWriting[0]?.createdAt);
+      touchActivity(uDictation[0]?.createdAt);
 
       const validTimes = rList
         .map((r) => r.responseTimeMs)
@@ -572,6 +715,154 @@ export async function syncAndListEarlyWarningAlerts(input: {
         };
       });
 
+      // Signal 5: Oral Reading Fluency (WCPM)
+      let oralFluency: StudentOralFluencySignal | null = null;
+      if (uOrf.length > 0) {
+        const latestOrf = uOrf[0];
+        oralFluency = {
+          latestWcpm: latestOrf.wcpm,
+          benchmarkWcpm: latestOrf.benchmarkWcpm,
+          accuracyPct: latestOrf.accuracyPct,
+          benchmarkStatus: latestOrf.benchmarkStatus,
+          attemptsCount: uOrf.length,
+          passageTitleAr: latestOrf.passageTitleAr,
+          recommendedSkillId: fallbackReadingSkill?.id ?? lowestSkill?.skillId ?? null,
+          recommendedSkillTitle:
+            fallbackReadingSkill?.title ?? lowestSkill?.skillTitle ?? 'الطلاقة القرائية والفهم',
+        };
+      }
+
+      // Signal 6: Writing Rubric Deficit
+      let writingDeficit: StudentWritingDeficitSignal | null = null;
+      if (uWriting.length > 0) {
+        const latestW = uWriting[0];
+        const effectiveScore = latestW.finalApprovedScore ?? latestW.aiPreliminaryScore ?? 0;
+        const criteriaMap: Record<string, number> = {};
+        if (
+          latestW.teacherRubricScoresJson &&
+          Object.keys(latestW.teacherRubricScoresJson).length > 0
+        ) {
+          for (const [k, v] of Object.entries(latestW.teacherRubricScoresJson)) {
+            if (typeof v === 'number') criteriaMap[k] = v;
+          }
+        } else {
+          const aiObj = latestW.aiRubricJson as {
+            criteria?: Array<{ key?: string; score?: number }>;
+          } | null;
+          if (aiObj && Array.isArray(aiObj.criteria)) {
+            for (const c of aiObj.criteria) {
+              if (typeof c.key === 'string' && typeof c.score === 'number') {
+                criteriaMap[c.key] = c.score;
+              }
+            }
+          }
+        }
+
+        let weakestKey: string | null = null;
+        let weakestLabelAr: string | null = null;
+        let weakestScore: number | null = null;
+        let weakestMax = 20;
+
+        for (const crit of WRITING_RUBRIC_CRITERIA) {
+          if (typeof criteriaMap[crit.key] === 'number') {
+            const val = criteriaMap[crit.key];
+            if (weakestScore === null || val < weakestScore) {
+              weakestScore = val;
+              weakestKey = crit.key;
+              weakestLabelAr = crit.titleAr;
+              weakestMax = crit.maxScore;
+            }
+          }
+        }
+
+        const needsRevisionCount = uWriting.filter((w) => w.status === 'needs_revision').length;
+        const matchedWritingSkill = latestW.targetSkillCode
+          ? domainSkillByCode.get(latestW.targetSkillCode) ?? null
+          : null;
+        writingDeficit = {
+          latestSubmissionId: latestW.id,
+          promptTitleAr: latestW.promptTitleAr,
+          effectiveScore,
+          status: latestW.status,
+          weakestCriterionKey: weakestKey,
+          weakestCriterionLabelAr: weakestLabelAr,
+          weakestCriterionScore: weakestScore,
+          weakestCriterionMax: weakestMax,
+          needsRevisionCount,
+          recommendedSkillId:
+            matchedWritingSkill?.id ?? fallbackWritingSkill?.id ?? lowestSkill?.skillId ?? null,
+          recommendedSkillTitle:
+            matchedWritingSkill?.title ??
+            fallbackWritingSkill?.title ??
+            lowestSkill?.skillTitle ??
+            'الكتابة والتعبير المنظم',
+        };
+      }
+
+      // Signal 7: Audio Dictation Deficit
+      let dictationDeficit: StudentDictationDeficitSignal | null = null;
+      if (uDictation.length > 0) {
+        const latestD = uDictation[0];
+        const avgAcc = Math.round(
+          uDictation.reduce((sum, d) => sum + d.accuracyPercent, 0) / uDictation.length
+        );
+        const catStats = new Map<
+          string,
+          { count: number; labelAr: string; skillId: number | null; skillTitle: string | null }
+        >();
+        for (const d of uDictation) {
+          const items = Array.isArray(d.errorSummaryJson) ? d.errorSummaryJson : [];
+          for (const rawItem of items) {
+            const item = rawItem as Record<string, unknown>;
+            const cat = String(item.category ?? item.errorCategory ?? item.errorType ?? '');
+            const cnt = Number(item.count ?? 0);
+            if (!cat || cnt <= 0) continue;
+            const prev = catStats.get(cat);
+            catStats.set(cat, {
+              count: (prev?.count ?? 0) + cnt,
+              labelAr: String(item.labelAr ?? prev?.labelAr ?? cat),
+              skillId:
+                typeof item.recommendedSkillId === 'number'
+                  ? item.recommendedSkillId
+                  : (prev?.skillId ?? null),
+              skillTitle:
+                typeof item.recommendedSkillTitle === 'string'
+                  ? item.recommendedSkillTitle
+                  : (prev?.skillTitle ?? null),
+            });
+          }
+        }
+
+        let dominantCat: string | null = null;
+        let dominantLabelAr: string | null = null;
+        let dominantCount = 0;
+        let dominantSkillId: number | null = null;
+        let dominantSkillTitle: string | null = null;
+
+        for (const [cat, stat] of catStats.entries()) {
+          if (stat.count > dominantCount) {
+            dominantCount = stat.count;
+            dominantCat = cat;
+            dominantLabelAr = stat.labelAr;
+            dominantSkillId = stat.skillId;
+            dominantSkillTitle = stat.skillTitle;
+          }
+        }
+
+        dictationDeficit = {
+          attemptsCount: uDictation.length,
+          averageAccuracyPct: avgAcc,
+          latestAccuracyPct: latestD.accuracyPercent,
+          dominantErrorCategory: dominantCat,
+          dominantErrorLabelAr: dominantLabelAr,
+          dominantErrorCount: dominantCount,
+          recommendedSkillId:
+            dominantSkillId ?? fallbackSpellingSkill?.id ?? lowestSkill?.skillId ?? null,
+          recommendedSkillTitle:
+            dominantSkillTitle ?? fallbackSpellingSkill?.title ?? lowestSkill?.skillTitle ?? 'الإملاء والرسم الصحيح',
+        };
+      }
+
       return {
         studentProfileId: spId,
         studentUserId: info.studentUserId,
@@ -588,13 +879,67 @@ export async function syncAndListEarlyWarningAlerts(input: {
         lastActivityAt,
         avgResponseTimeMs,
         repeatedErrors,
+        oralFluency,
+        writingDeficit,
+        dictationDeficit,
       };
     });
 
     const computedAlerts = evaluateEarlyWarningSignals({ students: telemetryList });
 
-    // Upsert live alerts while preserving teacher-acknowledged/resolved status
+    // Load currently open alerts for scanned students so we never insert duplicate open alerts
+    // for the same (organizationId, studentProfileId, alertType) even if a sub-key changed
+    const existingOpenAlerts = await withDbRetry(() =>
+      db
+        .select({
+          id: earlyWarningAlerts.id,
+          studentProfileId: earlyWarningAlerts.studentProfileId,
+          alertType: earlyWarningAlerts.alertType,
+          alertKey: earlyWarningAlerts.alertKey,
+        })
+        .from(earlyWarningAlerts)
+        .where(
+          and(
+            eq(earlyWarningAlerts.organizationId, input.organizationId),
+            inArray(earlyWarningAlerts.studentProfileId, studentProfileIds),
+            eq(earlyWarningAlerts.status, 'open')
+          )
+        )
+    );
+    const openByStudentAndType = new Map<string, { id: number; alertKey: string }>();
+    for (const row of existingOpenAlerts) {
+      openByStudentAndType.set(`${row.studentProfileId}:${row.alertType}`, {
+        id: row.id,
+        alertKey: row.alertKey,
+      });
+    }
+
+    // Upsert live alerts while preventing duplicate open alerts for the same student + cause
     for (const alert of computedAlerts) {
+      const causeKey = `${alert.studentProfileId}:${alert.alertType}`;
+      const existingOpen = openByStudentAndType.get(causeKey);
+
+      if (existingOpen && existingOpen.alertKey !== alert.alertKey) {
+        // Update the existing open alert for the same student & cause instead of creating a duplicate
+        await withDbRetry(() =>
+          db
+            .update(earlyWarningAlerts)
+            .set({
+              classroomId: alert.classroomId,
+              severity: alert.severity,
+              titleAr: alert.titleAr,
+              evidenceSummaryAr: alert.evidenceSummaryAr,
+              recommendedActionAr: alert.recommendedActionAr,
+              recommendedSkillId: alert.recommendedSkillId,
+              metricsJson: alert.metrics,
+              lastDetectedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(earlyWarningAlerts.id, existingOpen.id))
+        );
+        continue;
+      }
+
       await withDbRetry(() =>
         db
           .insert(earlyWarningAlerts)

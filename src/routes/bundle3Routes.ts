@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   extractClientIp,
   requireAuth,
+  resolveVerifiedOrgContext,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -69,25 +70,15 @@ const homeCheckinSchema = z.object({
 // ============================================================================
 
 bundle3Router.get('/oral-fluency/catalog', requireAuth, async (req: AuthRequest, res) => {
-  const rawOrg = req.query.organizationId;
-  const organizationId =
-    rawOrg && rawOrg !== 'null' && rawOrg !== '' ? Number(rawOrg) : null;
-
-  if (organizationId !== null && (!Number.isInteger(organizationId) || organizationId <= 0)) {
-    return res.status(400).json({ error: 'معرّف المؤسسة غير صالح.' });
-  }
-
   try {
-    if (organizationId !== null) {
-      const role = await resolveOrgRole(req, organizationId);
-      if (!role) {
-        return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذه المؤسسة.' });
-      }
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
     }
 
     const workspace = await getOralFluencyWorkspaceForStudent({
       studentUserId: req.authUser!.id,
-      organizationId,
+      organizationId: orgRes.context.organizationId,
     });
     return res.json(workspace);
   } catch (error: unknown) {
@@ -181,35 +172,27 @@ bundle3Router.get('/oral-fluency/org-overview', requireAuth, async (req: AuthReq
 // ============================================================================
 
 bundle3Router.get('/writing-portfolio', requireAuth, async (req: AuthRequest, res) => {
-  const rawOrg = req.query.organizationId;
-  const organizationId =
-    rawOrg && rawOrg !== 'null' && rawOrg !== '' ? Number(rawOrg) : null;
   const rawTargetUserId = req.query.studentUserId;
   const requestedStudentUserId =
     rawTargetUserId && rawTargetUserId !== '' ? Number(rawTargetUserId) : req.authUser!.id;
 
-  if (
-    (organizationId !== null && (!Number.isInteger(organizationId) || organizationId <= 0)) ||
-    !Number.isInteger(requestedStudentUserId) ||
-    requestedStudentUserId <= 0
-  ) {
+  if (!Number.isInteger(requestedStudentUserId) || requestedStudentUserId <= 0) {
     return res.status(400).json({ error: 'معاملات ملف تطور الكتابة غير صالحة.' });
   }
 
   try {
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
+    const verifiedOrgId = orgRes.context.organizationId;
+
     if (requestedStudentUserId !== req.authUser!.id) {
-      if (!organizationId) {
-        return res.status(400).json({ error: 'يلزم تحديد المؤسسة لاستعراض ملف طالب آخر.' });
-      }
-      const role = await resolveOrgRole(req, organizationId);
-      if (!role) {
-        return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذه المؤسسة.' });
-      }
       const allowed = await verifyTeacherOrGuardianCanViewStudentPortfolio({
-        organizationId,
+        organizationId: verifiedOrgId,
         targetStudentUserId: requestedStudentUserId,
         actorUserId: req.authUser!.id,
-        actorRole: role,
+        actorRole: orgRes.context.role,
       });
       if (!allowed) {
         return res.status(403).json({ error: 'لا تملك صلاحية استعراض ملف الكتابة لهذا الطالب.' });
@@ -218,7 +201,7 @@ bundle3Router.get('/writing-portfolio', requireAuth, async (req: AuthRequest, re
 
     const portfolio = await getLongitudinalWritingPortfolioForUser({
       targetStudentUserId: requestedStudentUserId,
-      organizationId,
+      organizationId: verifiedOrgId,
     });
     return res.json({ portfolio });
   } catch (error: unknown) {

@@ -15,6 +15,10 @@ import {
 } from '../db/schema.ts';
 import { generateArabicSpeechWav } from '../lib/geminiServer.ts';
 import {
+  assertValidOrganizationId,
+  resolveStudentIdentityByProfileId,
+} from './studentIdentity.ts';
+import {
   computeRootCauseDiagnosticReport,
   pickNextAdaptiveStep,
   type AdaptiveAnswerHistoryEntry,
@@ -263,9 +267,11 @@ export async function startAdaptiveDiagnosticSession(input: {
 
 export async function submitAdaptiveDiagnosticAnswer(input: {
   sessionId: number;
+  organizationId: number;
   studentId: number;
   submittedAnswer: Record<string, unknown>;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'التشخيص التكيفي');
   const [session] = await withDbRetry(() =>
     db
       .select()
@@ -273,6 +279,7 @@ export async function submitAdaptiveDiagnosticAnswer(input: {
       .where(
         and(
           eq(adaptiveDiagnosticSessions.id, input.sessionId),
+          eq(adaptiveDiagnosticSessions.organizationId, orgId),
           eq(adaptiveDiagnosticSessions.studentId, input.studentId)
         )
       )
@@ -497,32 +504,28 @@ export async function submitAdaptiveDiagnosticAnswer(input: {
 
 export async function resolveStudentUserIdFromProfile(input: {
   studentProfileId: number;
-  organizationId: number | null;
+  organizationId: number;
 }): Promise<number | null> {
-  const conditions = [eq(students.id, input.studentProfileId)];
-  if (input.organizationId) {
-    conditions.push(eq(students.organizationId, input.organizationId));
-  }
-  const [row] = await withDbRetry(() =>
-    db
-      .select({ userId: students.userId })
-      .from(students)
-      .where(and(...conditions))
-      .limit(1)
-  );
-  return row?.userId ?? null;
+  const identity = await resolveStudentIdentityByProfileId({
+    organizationId: input.organizationId,
+    studentProfileId: input.studentProfileId,
+  });
+  return identity?.studentUserId ?? null;
 }
 
 export async function listAdaptiveDiagnosticHistoryForStudent(input: {
+  organizationId: number;
   studentId: number;
   limit?: number;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'سجل التشخيص التكيفي');
   const rows = await withDbRetry(() =>
     db
       .select()
       .from(adaptiveDiagnosticSessions)
       .where(
         and(
+          eq(adaptiveDiagnosticSessions.organizationId, orgId),
           eq(adaptiveDiagnosticSessions.studentId, input.studentId),
           eq(adaptiveDiagnosticSessions.status, 'completed')
         )
@@ -546,19 +549,18 @@ export async function listAdaptiveDiagnosticHistoryForStudent(input: {
 // =============================================================================
 
 export async function listAudioDictationItemsForUser(input: {
-  organizationId: number | null;
+  organizationId: number;
   studentId: number;
   mode?: 'dictation' | 'listening' | 'all';
   isStaff: boolean;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'مختبر الإملاء الصوتي');
   await ensureDefaultAudioDictationSeeded();
 
-  const scopeFilter = input.organizationId
-    ? or(
-        isNull(audioDictationItems.organizationId),
-        eq(audioDictationItems.organizationId, input.organizationId)
-      )
-    : isNull(audioDictationItems.organizationId);
+  const scopeFilter = or(
+    isNull(audioDictationItems.organizationId),
+    eq(audioDictationItems.organizationId, orgId)
+  );
 
   const conditions = [eq(audioDictationItems.isActive, true), scopeFilter];
   if (input.mode && input.mode !== 'all') {
@@ -598,7 +600,12 @@ export async function listAudioDictationItemsForUser(input: {
           createdAt: audioDictationAttempts.createdAt,
         })
         .from(audioDictationAttempts)
-        .where(eq(audioDictationAttempts.studentId, input.studentId))
+        .where(
+          and(
+            eq(audioDictationAttempts.organizationId, orgId),
+            eq(audioDictationAttempts.studentId, input.studentId)
+          )
+        )
         .orderBy(desc(audioDictationAttempts.createdAt))
     ),
     withDbRetry(() =>
@@ -1108,7 +1115,7 @@ async function syncAudioMasterySignal(input: {
         studentId: studentProfile.id,
         skillId: input.skillId,
         masteryScore: input.accuracyPercent.toFixed(2),
-        confidenceLevel: (isSuccess ? 75 : 45).toFixed(2),
+        confidenceLevel: (isSuccess ? 55 : 40).toFixed(2),
         attemptsCount: 1,
         correctCount: isSuccess ? 1 : 0,
         verificationStatus: isSuccess ? 'in_progress' : 'foundation_needed',

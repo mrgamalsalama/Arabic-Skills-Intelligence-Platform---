@@ -16,6 +16,7 @@ import {
   UnitLockedError,
 } from '../repositories/practiceRepository.ts';
 import type { SessionType } from '../shared/mastery.ts';
+import { DomainValidationError } from '../shared/remediationValidation.ts';
 import { canAccessOrganization } from '../shared/rbac.ts';
 
 const practiceRouter = Router();
@@ -25,6 +26,7 @@ const startSessionSchema = z.object({
   organizationId: z.number().int().positive().optional(),
   skillId: z.number().int().positive('يجب تحديد المهارة المطلوبة للتدريب.'),
   sessionType: z.enum(['practice', 'remediation', 'verification', 'enrichment']).default('practice'),
+  remediationPlanId: z.number().int().positive().nullable().optional(),
 });
 
 const hintSchema = z.object({
@@ -154,6 +156,7 @@ practiceRouter.post('/sessions', practiceLimiter, requireAuth, async (req: AuthR
       studentId: ctx.studentId,
       skillId: parsed.data.skillId,
       sessionType: parsed.data.sessionType as SessionType,
+      remediationPlanId: parsed.data.remediationPlanId ?? null,
       actorUserId: req.authUser!.id,
       actorRole: ctx.actorRole,
       ipAddress: extractClientIp(req),
@@ -167,6 +170,12 @@ practiceRouter.post('/sessions', practiceLimiter, requireAuth, async (req: AuthR
         code: 'UNIT_LOCKED',
         requiredUnitId: error.requiredUnitId,
         requiredUnitTitle: error.requiredUnitTitle,
+      });
+    }
+    if (error instanceof DomainValidationError) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+        code: error.code,
       });
     }
     const message = error instanceof Error ? error.message : 'تعذّر بدء جلسة التدريب.';

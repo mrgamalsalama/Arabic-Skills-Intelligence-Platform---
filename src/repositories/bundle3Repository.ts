@@ -17,6 +17,7 @@ import {
   writingSubmissions,
 } from '../db/schema.ts';
 import { transcribeArabicReadingAudio } from '../lib/geminiServer.ts';
+import { assertValidOrganizationId } from './studentIdentity.ts';
 import {
   ORAL_FLUENCY_PASSAGES,
   ORF_BENCHMARK_STATUS_META,
@@ -74,7 +75,7 @@ function mapOralFluencyRow(
 
 export async function getOralFluencyWorkspaceForStudent(params: {
   studentUserId: number;
-  organizationId: number | null;
+  organizationId: number;
 }): Promise<{
   passages: OralFluencyPassageDef[];
   attempts: OralFluencyAttemptDto[];
@@ -83,29 +84,33 @@ export async function getOralFluencyWorkspaceForStudent(params: {
   wcpmGrowthDelta: number | null;
   recommendedGradeBand: OralFluencyGradeBand;
 }> {
+  const orgId = assertValidOrganizationId(params.organizationId, 'مختبر الطلاقة القرائية');
   const [attemptRows, studentProfileRows] = await Promise.all([
     withDbRetry(() =>
       db
         .select()
         .from(oralFluencyAttempts)
-        .where(eq(oralFluencyAttempts.studentUserId, params.studentUserId))
+        .where(
+          and(
+            eq(oralFluencyAttempts.organizationId, orgId),
+            eq(oralFluencyAttempts.studentUserId, params.studentUserId)
+          )
+        )
         .orderBy(desc(oralFluencyAttempts.createdAt))
         .limit(20)
     ),
-    params.organizationId
-      ? withDbRetry(() =>
-          db
-            .select({ gradeLevel: students.gradeLevel })
-            .from(students)
-            .where(
-              and(
-                eq(students.organizationId, params.organizationId!),
-                eq(students.userId, params.studentUserId)
-              )
-            )
-            .limit(1)
+    withDbRetry(() =>
+      db
+        .select({ gradeLevel: students.gradeLevel })
+        .from(students)
+        .where(
+          and(
+            eq(students.organizationId, orgId),
+            eq(students.userId, params.studentUserId)
+          )
         )
-      : Promise.resolve([]),
+        .limit(1)
+    ),
   ]);
 
   const grade = studentProfileRows[0]?.gradeLevel ?? 5;
@@ -244,9 +249,13 @@ export async function getOralFluencyOrgOverview(params: {
       .from(enrollments)
       .innerJoin(students, eq(enrollments.studentId, students.id))
       .where(
-        inArray(
-          enrollments.classroomId,
-          teacherClassrooms.map((c) => c.id)
+        and(
+          eq(enrollments.organizationId, params.organizationId),
+          eq(students.organizationId, params.organizationId),
+          inArray(
+            enrollments.classroomId,
+            teacherClassrooms.map((c) => c.id)
+          )
         )
       );
 
@@ -354,8 +363,9 @@ function extractCriteriaScoresFromSubmission(
 
 export async function getLongitudinalWritingPortfolioForUser(params: {
   targetStudentUserId: number;
-  organizationId: number | null;
+  organizationId: number;
 }): Promise<LongitudinalWritingPortfolioDto> {
+  const orgId = assertValidOrganizationId(params.organizationId, 'ملف التطور الكتابي');
   const [[userRow], [studentRow], subRows] = await Promise.all([
     withDbRetry(() =>
       db
@@ -364,20 +374,18 @@ export async function getLongitudinalWritingPortfolioForUser(params: {
         .where(eq(users.id, params.targetStudentUserId))
         .limit(1)
     ),
-    params.organizationId
-      ? withDbRetry(() =>
-          db
-            .select({ gradeLevel: students.gradeLevel })
-            .from(students)
-            .where(
-              and(
-                eq(students.organizationId, params.organizationId!),
-                eq(students.userId, params.targetStudentUserId)
-              )
-            )
-            .limit(1)
+    withDbRetry(() =>
+      db
+        .select({ gradeLevel: students.gradeLevel })
+        .from(students)
+        .where(
+          and(
+            eq(students.organizationId, orgId),
+            eq(students.userId, params.targetStudentUserId)
+          )
         )
-      : Promise.resolve([]),
+        .limit(1)
+    ),
     withDbRetry(() =>
       db
         .select({
@@ -387,7 +395,12 @@ export async function getLongitudinalWritingPortfolioForUser(params: {
         })
         .from(writingSubmissions)
         .innerJoin(writingPrompts, eq(writingSubmissions.promptId, writingPrompts.id))
-        .where(eq(writingSubmissions.studentId, params.targetStudentUserId))
+        .where(
+          and(
+            eq(writingSubmissions.organizationId, orgId),
+            eq(writingSubmissions.studentId, params.targetStudentUserId)
+          )
+        )
         .orderBy(asc(writingSubmissions.createdAt))
         .limit(30)
     ),
@@ -522,7 +535,12 @@ export async function getParentHomeActivitiesWorkspace(params: {
       db
         .select({ benchmarkStatus: oralFluencyAttempts.benchmarkStatus })
         .from(oralFluencyAttempts)
-        .where(eq(oralFluencyAttempts.studentUserId, student.studentUserId))
+        .where(
+          and(
+            eq(oralFluencyAttempts.organizationId, params.organizationId),
+            eq(oralFluencyAttempts.studentUserId, student.studentUserId)
+          )
+        )
         .orderBy(desc(oralFluencyAttempts.createdAt))
         .limit(1)
     ),

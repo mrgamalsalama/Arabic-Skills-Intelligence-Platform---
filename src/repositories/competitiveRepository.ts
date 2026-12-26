@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
+  auditLogs,
   diagnosticAssessments,
   masteryCertificates,
   organizations,
@@ -38,6 +39,8 @@ import { evaluateStudentResponse, type QuestionRubric } from '../shared/grading.
 import { sanitizeQuestionForStudent, type StudentSafeQuestionPayload } from '../shared/mastery.ts';
 import type { QuestionType } from '../shared/questions.ts';
 import { ensureDefaultSkillUnitsSeeded } from './skillUnitsSeed.ts';
+import { parseValidatedScore } from '../shared/remediationValidation.ts';
+import { resolvePrimaryPrerequisiteSkillId } from './studentIdentity.ts';
 
 // ============================================================
 // 1. 5-MINUTE DIAGNOSTIC PLACEMENT & PERSONAL GAP MAP
@@ -348,30 +351,48 @@ export async function submitDiagnosticPlacement(params: {
     .where(eq(diagnosticAssessments.id, diag.id))
     .returning();
 
-  // Auto-seed custom remediation plans for top 2 detected gaps (if not already active)
+  // Auto-seed custom remediation plans for top 2 detected gaps (atomic deduplication, active status, locked preScore)
   for (const gapSkill of gapMap.gaps.slice(0, 2)) {
-    const [existingPlan] = await db
-      .select({ id: remediationPlans.id })
-      .from(remediationPlans)
-      .where(
-        and(
-          eq(remediationPlans.organizationId, organizationId),
-          eq(remediationPlans.studentId, studentId),
-          eq(remediationPlans.skillId, gapSkill.skillId),
-          inArray(remediationPlans.status, ['pending', 'in_progress'])
-        )
-      )
-      .limit(1);
+    const primaryPrereqId = await resolvePrimaryPrerequisiteSkillId(gapSkill.skillId);
+    const validatedPreScore = parseValidatedScore(gapSkill.accuracyPct, 'preScore');
 
-    if (!existingPlan) {
-      await db.insert(remediationPlans).values({
+    const insertedPlans = await db
+      .insert(remediationPlans)
+      .values({
         organizationId,
         studentId,
         skillId: gapSkill.skillId,
+        planType: 'remediation',
+        prerequisiteSkillId: primaryPrereqId,
         triggerErrorType: 'diagnostic_gap',
-        status: 'pending',
+        status: 'active',
         interventionNotes: `تم رصد فجوة في «${gapSkill.skillTitle}» خلال الاختبار التشخيصي الأولي (٥ دقائق) — أُضيفت تلقائيًا إلى مسارك المخصّص.`,
-        preScore: String(gapSkill.accuracyPct),
+        preScore: validatedPreScore,
+        preScoreSource: validatedPreScore !== null ? 'diagnostic_placement' : 'none',
+        preScoreLockedAt: validatedPreScore !== null ? now : null,
+        closureType: null,
+        closureReason: null,
+      })
+      .onConflictDoNothing()
+      .returning({ id: remediationPlans.id });
+
+    if (insertedPlans.length > 0) {
+      await db.insert(auditLogs).values({
+        organizationId,
+        actorUserId: null,
+        actorRole: 'system',
+        action: 'remediation.diagnostic_auto_created',
+        resourceType: 'remediation_plan',
+        resourceId: String(insertedPlans[0].id),
+        metadataJson: {
+          diagnosticId: updated.id,
+          studentId,
+          skillId: gapSkill.skillId,
+          prerequisiteSkillId: primaryPrereqId,
+          preScore: validatedPreScore,
+          planType: 'remediation',
+          status: 'active',
+        },
       });
     }
   }

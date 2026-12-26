@@ -1,4 +1,23 @@
 import type { OrgRole, UserRole } from './rbac.ts';
+import type {
+  ReadableRemediationStatus,
+  RemediationClosureType,
+  RemediationPlanType,
+  WritableRemediationStatus,
+} from './remediationValidation.ts';
+import type {
+  OralFluencyAttemptDto,
+  OralFluencyBenchmarkStatus,
+  OralFluencyGradeBand,
+} from './oralFluency.ts';
+import type { LongitudinalWritingPortfolioDto } from './writingPortfolio.ts';
+
+export type {
+  ReadableRemediationStatus,
+  RemediationClosureType,
+  RemediationPlanType,
+  WritableRemediationStatus,
+};
 
 export interface UserProfileDto {
   id: number;
@@ -363,11 +382,19 @@ export interface RemediationPlanDto {
   prerequisiteSkillId: number | null;
   prerequisiteSkillCode: string | null;
   prerequisiteSkillTitle: string | null;
+  planType: RemediationPlanType;
+  interventionBatchId?: number | null;
   triggerErrorType: string;
-  status: string;
+  status: ReadableRemediationStatus | string;
   interventionNotes: string | null;
   preScore: number | null;
+  preScoreSource?: string | null;
+  preScoreLockedAt?: string | null;
   postScore: number | null;
+  verificationScore?: number | null;
+  verifiedAt?: string | null;
+  closureType?: RemediationClosureType | null;
+  closureReason?: string | null;
   createdAt: string;
 }
 
@@ -405,6 +432,7 @@ export interface PracticeDashboardDto {
     skillCode: string;
     skillTitle: string;
     sessionType: 'practice' | 'remediation' | 'verification' | 'enrichment';
+    remediationPlanId?: number | null;
     reasonAr: string;
   } | null;
   skills: StudentSkillMasteryItemDto[];
@@ -437,6 +465,7 @@ export interface StudentAssignmentItemDto {
 export interface PracticeSessionStateDto {
   id: number;
   organizationId: number;
+  remediationPlanId?: number | null;
   studentId: number;
   skillId: number;
   skillCode: string;
@@ -683,12 +712,20 @@ export interface TeacherRemediationPlanDto {
   prerequisiteSkillId: number | null;
   prerequisiteSkillCode: string | null;
   prerequisiteSkillTitle: string | null;
+  planType: RemediationPlanType;
+  interventionBatchId?: number | null;
   triggerErrorType: string;
   assignedByName: string | null;
-  status: 'active' | 'in_progress' | 'completed' | 'dismissed';
+  status: ReadableRemediationStatus;
   interventionNotes: string | null;
   preScore: number | null;
+  preScoreSource?: string | null;
+  preScoreLockedAt?: string | null;
   postScore: number | null;
+  verificationScore?: number | null;
+  verifiedAt?: string | null;
+  closureType?: RemediationClosureType | null;
+  closureReason?: string | null;
   currentMasteryScore: number;
   createdAt: string;
   completedAt: string | null;
@@ -804,9 +841,23 @@ export interface ExecutiveRemediationImpactDto {
   completedPlans: number;
   dismissedPlans: number;
   completionRate: number;
-  averagePreScore: number;
-  averagePostScore: number;
-  averageMasteryGain: number;
+  // MECE partition of completedPlans (sum === completedPlans):
+  evaluatedRemediationPlansCount: number;
+  remediationCompletedMissingPostScoreCount: number;
+  remediationCompletedWithoutSessionCount: number;
+  independentVerificationOnlyCount: number;
+  manualTeacherCompletedCount: number;
+  legacyUnclassifiedCompletedCount: number;
+  // Sample subsets within P_rem:
+  remediationGainSampleCount: number;
+  verifiedAfterRemediationCount: number;
+  verificationGainSampleCount: number;
+  // Strictly isolated metrics (null when sample size === 0):
+  averagePreScore: number | null;
+  averagePostScore: number | null;
+  averageMasteryGain: number | null;
+  averageVerificationScore: number | null;
+  averageVerificationGain: number | null;
   improvedPlansCount: number;
 }
 
@@ -1205,6 +1256,127 @@ export interface SkillQaAuditResponseDto {
   flaggedCount: number;
   averageScore: number;
 }
+
+// ============================================================================
+// Bundle 2: Student Holistic Impact & Unified Individual Intervention Card
+// ============================================================================
+
+export interface StudentOralFluencySummaryDto {
+  totalAttempts: number;
+  latestWcpm: number | null;
+  bestWcpm: number | null;
+  wcpmGrowthDelta: number | null;
+  latestAccuracyPct: number | null;
+  recommendedGradeBand: OralFluencyGradeBand;
+  stageLabelAr: string;
+  stageBenchmarkWcpm: number;
+  benchmarkStatus: OralFluencyBenchmarkStatus | null;
+  benchmarkLabelAr: string | null;
+  disclaimerAr: string;
+  recentAttempts: OralFluencyAttemptDto[];
+}
+
+export interface StudentHomeActivityLogSummaryDto {
+  id: number;
+  weekKey: string;
+  activityTitleAr: string;
+  targetSkillTitleAr: string;
+  engagementRating: string | null;
+  parentNoteAr: string | null;
+  completedAt: string | null;
+}
+
+export interface StudentSpacedReviewItemDto {
+  id: number;
+  skillId: number;
+  skillCode: string;
+  skillTitle: string;
+  intervalStage: number;
+  intervalDays: number;
+  dueAt: string;
+  lastReviewedAt: string | null;
+  retentionScore: number;
+  consecutivePasses: number;
+  status: string;
+}
+
+export interface IndividualInterventionImpactCardDto {
+  planId: number;
+  planType: RemediationPlanType;
+  status: ReadableRemediationStatus;
+  createdAt: string;
+  completedAt: string | null;
+  skill: {
+    id: number;
+    skillCode: string;
+    title: string;
+    subjectNameAr: string;
+    currentMasteryScore: number | null;
+    currentConfidenceLevel: number | null;
+    verificationStatus: string | null;
+  };
+  prerequisiteSkill: {
+    id: number;
+    skillCode: string;
+    title: string;
+  } | null;
+  triggerErrorType: string;
+  interventionNotes: string | null;
+  schoolIntervention: {
+    batchId: number | null;
+    batchTitle: string | null;
+    batchCreatedAt: string | null;
+    linkedSessionsCount: number;
+    completedRemediationSessionsCount: number;
+    relatedAssignmentsCount: number;
+    completedAssignmentsCount: number;
+  };
+  homeActivities: {
+    matchedCount: number;
+    totalStudentCompletedCount: number;
+    recentMatchedLogs: StudentHomeActivityLogSummaryDto[];
+  };
+  measurement: {
+    preScore: number | null;
+    preScoreSource: string | null;
+    postScore: number | null;
+    remediationGain: number | null;
+    verificationScore: number | null;
+    verificationGain: number | null;
+    verifiedAt: string | null;
+    closureType: RemediationClosureType | null;
+    closureLabelAr: string;
+    closureReason: string | null;
+  };
+  spacedRepetition: {
+    review: StudentSpacedReviewItemDto | null;
+    scheduleLadderDays: readonly number[];
+  };
+}
+
+export interface StudentHolisticImpactDto {
+  student: {
+    id: number;
+    userId: number;
+    fullName: string;
+    email: string;
+    gradeLevel: number;
+    classroomName: string | null;
+    organizationId: number;
+    organizationName: string;
+    generatedAt: string;
+  };
+  oralFluency: StudentOralFluencySummaryDto;
+  writingPortfolio: LongitudinalWritingPortfolioDto;
+  interventionCards: IndividualInterventionImpactCardDto[];
+  spacedRepetitionSchedule: StudentSpacedReviewItemDto[];
+  homeActivitiesSummary: {
+    totalCompletedCount: number;
+    currentWeekCompletedCount: number;
+    recentLogs: StudentHomeActivityLogSummaryDto[];
+  };
+}
+
 
 
 

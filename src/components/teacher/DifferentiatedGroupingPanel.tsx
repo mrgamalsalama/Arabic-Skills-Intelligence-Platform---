@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -230,6 +230,36 @@ export function DifferentiatedGroupingPanel({
     setEditableGroups((prev) => prev.filter((g) => g.groupId !== groupId));
   };
 
+  const pendingDispatchKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const currentPayloadFingerprint = JSON.stringify({
+    classroomId,
+    batchTitle: batchTitle.trim(),
+    dueAt: dueAt || null,
+    createAssignments,
+    groups: editableGroups
+      .filter((g) => g.students.length > 0)
+      .map((g) => ({
+        groupNameAr: g.groupNameAr.trim() || 'مجموعة علاجية',
+        groupType: g.groupType,
+        targetSkillId: g.targetSkillId,
+        dominantErrorType: g.dominantErrorType || 'rule_application',
+        instructionsAr: g.instructionsAr.trim() || 'تدريب علاجي موجه للمهارة المستهدفة.',
+        targetMasteryScore: g.targetMasteryScore,
+        studentIds: g.students.map((s) => s.studentId),
+      })),
+  });
+
+  // Immediately invalidate cached idempotencyKey whenever any dispatch input changes
+  useEffect(() => {
+    if (
+      pendingDispatchKeyRef.current &&
+      pendingDispatchKeyRef.current.fingerprint !== currentPayloadFingerprint
+    ) {
+      pendingDispatchKeyRef.current = null;
+    }
+  }, [currentPayloadFingerprint]);
+
   const handleDispatch = async () => {
     const nonEmptyGroups = editableGroups.filter((g) => g.students.length > 0);
     if (nonEmptyGroups.length === 0) {
@@ -241,6 +271,21 @@ export function DifferentiatedGroupingPanel({
       return;
     }
 
+    // Reuse key ONLY when retrying the exact same payload after a transient network/server error
+    let idempotencyKey: string;
+    if (
+      pendingDispatchKeyRef.current &&
+      pendingDispatchKeyRef.current.fingerprint === currentPayloadFingerprint
+    ) {
+      idempotencyKey = pendingDispatchKeyRef.current.key;
+    } else {
+      idempotencyKey = crypto.randomUUID();
+      pendingDispatchKeyRef.current = {
+        fingerprint: currentPayloadFingerprint,
+        key: idempotencyKey,
+      };
+    }
+
     setDispatching(true);
     setError(null);
     setDispatchSuccess(null);
@@ -250,6 +295,7 @@ export function DifferentiatedGroupingPanel({
         batchTitle: batchTitle.trim(),
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
         createAssignments,
+        idempotencyKey,
         groups: nonEmptyGroups.map((g) => ({
           groupNameAr: g.groupNameAr.trim() || 'مجموعة علاجية',
           groupType: g.groupType,
@@ -260,6 +306,8 @@ export function DifferentiatedGroupingPanel({
           studentIds: g.students.map((s) => s.studentId),
         })),
       });
+      // Rotate key immediately after a successful dispatch
+      pendingDispatchKeyRef.current = null;
       setDispatchSuccess({
         remediationPlansCreated: res.remediationPlansCreated,
         assignmentsCreated: res.assignmentsCreated,
@@ -268,6 +316,13 @@ export function DifferentiatedGroupingPanel({
       setRecentBatches((prev) => [res.batch, ...prev.slice(0, 9)]);
       onDispatched?.();
     } catch (err) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      if (status >= 400 && status < 500) {
+        pendingDispatchKeyRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'تعذّر إسناد الدفعة العلاجية.');
     } finally {
       setDispatching(false);

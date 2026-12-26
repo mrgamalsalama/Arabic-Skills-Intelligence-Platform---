@@ -11,6 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {
+  MASAR_NORMS_DISCLAIMER_AR,
   MASAR_SCALE_MAX,
   MASAR_SCALE_MIN,
   MASAR_TERM_LABELS,
@@ -198,6 +199,9 @@ export const MasarStudentReportCard: React.FC<MasarStudentReportCardProps> = ({
               </div>
             ))}
           </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-slate-100">
+            {MASAR_NORMS_DISCLAIMER_AR}
+          </p>
         </div>
       </div>
 

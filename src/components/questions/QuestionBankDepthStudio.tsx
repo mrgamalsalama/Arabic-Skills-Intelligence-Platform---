@@ -426,7 +426,7 @@ export function QuestionBankDepthStudio({
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
         <Loader2 className="w-5 h-5 animate-spin text-[#0F5C5C] mx-auto mb-2" />
-        جارٍ تحميل خريطة عمق بنك الأسئلة (٥٠ وحدة · ٤٠٠ مهارة مصغّرة)...
+        جارٍ تحميل خريطة عمق بنك الأسئلة...
       </div>
     );
   }

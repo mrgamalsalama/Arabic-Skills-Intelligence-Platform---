@@ -4,6 +4,7 @@ import {
   MASAR_COGNITIVE_BALANCE,
   MASAR_DOMAIN_META,
   MASAR_ITEM_QUALITY_STANDARDS,
+  MASAR_NORMS_DISCLAIMER_AR,
   MASAR_PROCTORING_STANDARDS,
   MASAR_PSYCHOMETRIC_STANDARDS,
   MASAR_QUADRANT_MATRIX,
@@ -79,7 +80,10 @@ export const MasarStandardsGuidePanel: React.FC<MasarStandardsGuidePanelProps> =
             الدليل المرجعي لمعايير التقييم والاعتمادية لاختبارات «مسار»
           </h3>
           <p className="text-sm text-slate-600 leading-relaxed">
-            وثيقة معيارية معتمدة تحكم بناء الأسئلة، والأوزان النسبية لكل مرحلة عمرية، ودقة القياس السيكومتري، وتفسير نتائج التحصيل والنمو والقرارات التربوية للمدرسة والمعلم وولي الأمر.
+            وثيقة معيارية تحكم بناء الأسئلة، والأوزان النسبية لكل مرحلة عمرية، ودقة القياس السيكومتري، وتفسير نتائج التحصيل والنمو والقرارات التربوية للمدرسة والمعلم وولي الأمر.
+          </p>
+          <p className="text-xs text-slate-500 leading-relaxed pt-1">
+            {MASAR_NORMS_DISCLAIMER_AR}
           </p>
         </div>
 

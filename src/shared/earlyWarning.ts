@@ -4,9 +4,48 @@ export type EarlyWarningAlertType =
   | 'repeated_error_pattern'
   | 'inactivity_drop'
   | 'mastery_low_foundation'
-  | 'slow_response_struggle';
+  | 'slow_response_struggle'
+  | 'low_oral_fluency'
+  | 'writing_rubric_deficit'
+  | 'audio_dictation_deficit';
 
 export type EarlyWarningSeverity = 'critical' | 'high' | 'medium';
+
+export interface StudentOralFluencySignal {
+  latestWcpm: number;
+  benchmarkWcpm: number;
+  accuracyPct: number;
+  benchmarkStatus: string; // 'above_benchmark' | 'on_benchmark' | 'needs_support'
+  attemptsCount: number;
+  passageTitleAr: string;
+  recommendedSkillId?: number | null;
+  recommendedSkillTitle?: string | null;
+}
+
+export interface StudentWritingDeficitSignal {
+  latestSubmissionId: number;
+  promptTitleAr: string;
+  effectiveScore: number;
+  status: string;
+  weakestCriterionKey: string | null;
+  weakestCriterionLabelAr: string | null;
+  weakestCriterionScore: number | null;
+  weakestCriterionMax: number;
+  needsRevisionCount: number;
+  recommendedSkillId?: number | null;
+  recommendedSkillTitle?: string | null;
+}
+
+export interface StudentDictationDeficitSignal {
+  attemptsCount: number;
+  averageAccuracyPct: number;
+  latestAccuracyPct: number;
+  dominantErrorCategory: string | null;
+  dominantErrorLabelAr: string | null;
+  dominantErrorCount: number;
+  recommendedSkillId?: number | null;
+  recommendedSkillTitle?: string | null;
+}
 
 export interface StudentTelemetryInput {
   studentProfileId: number;
@@ -29,6 +68,9 @@ export interface StudentTelemetryInput {
     topSkillId: number | null;
     topSkillTitle: string | null;
   }>;
+  oralFluency?: StudentOralFluencySignal | null;
+  writingDeficit?: StudentWritingDeficitSignal | null;
+  dictationDeficit?: StudentDictationDeficitSignal | null;
 }
 
 export interface ComputedEarlyWarningAlert {
@@ -53,6 +95,9 @@ export const ALERT_TYPE_LABELS: Record<EarlyWarningAlertType, string> = {
   inactivity_drop: 'تراجع المواظبة والانقطاع',
   mastery_low_foundation: 'تعثر تأسيسي في الإتقان',
   slow_response_struggle: 'بطء حاد في الاستجابة مع تعثر',
+  low_oral_fluency: 'انخفاض الطلاقة القرائية (WCPM)',
+  writing_rubric_deficit: 'تعثر في معايير الكتابة والتعبير',
+  audio_dictation_deficit: 'أخطاء متكررة في الإملاء الصوتي',
 };
 
 export const ALERT_SEVERITY_LABELS: Record<
@@ -71,7 +116,10 @@ function getErrorTypeLabelAr(rawType: string): string {
 
 /**
  * Pure deterministic Early Warning Radar engine for Arabic teachers & supervisors.
- * Evaluates 4 transparent, evidence-backed pedagogical risk triggers without inventing data.
+ * Evaluates 7 transparent, evidence-backed pedagogical risk triggers without inventing data:
+ * 1) repeated_error_pattern, 2) inactivity_drop, 3) mastery_low_foundation, 4) slow_response_struggle,
+ * 5) low_oral_fluency (WCPM), 6) writing_rubric_deficit, 7) audio_dictation_deficit.
+ * Uses deterministic per-(student, cause) alert keys to prevent duplicate open alerts.
  */
 export function evaluateEarlyWarningSignals(input: {
   students: StudentTelemetryInput[];
@@ -79,7 +127,13 @@ export function evaluateEarlyWarningSignals(input: {
   now?: Date;
 }): ComputedEarlyWarningAlert[] {
   const now = input.now ?? new Date();
-  const alerts: ComputedEarlyWarningAlert[] = [];
+  const alertsByKey = new Map<string, ComputedEarlyWarningAlert>();
+
+  const pushUnique = (alert: ComputedEarlyWarningAlert) => {
+    if (!alertsByKey.has(alert.alertKey)) {
+      alertsByKey.set(alert.alertKey, alert);
+    }
+  };
 
   // Compute reference response time median from active students if not supplied
   const validTimes = input.students
@@ -99,7 +153,7 @@ export function evaluateEarlyWarningSignals(input: {
 
     if (topRepeated) {
       const errorLabel = getErrorTypeLabelAr(topRepeated.errorType);
-      alerts.push({
+      pushUnique({
         alertKey: `student:${st.studentProfileId}:repeated_error:${topRepeated.errorType}`,
         studentProfileId: st.studentProfileId,
         studentUserId: st.studentUserId,
@@ -122,13 +176,13 @@ export function evaluateEarlyWarningSignals(input: {
       });
     }
 
-    // Rule 2: Inactivity / drop in engagement (>= 7 days without practice, or 0 attempts)
+    // Rule 2: Inactivity / drop in engagement (>= 7 days without practice)
     const daysSinceLastActivity = st.lastActivityAt
       ? Math.floor((now.getTime() - st.lastActivityAt.getTime()) / (1000 * 60 * 60 * 24))
       : null;
 
     if (daysSinceLastActivity !== null && daysSinceLastActivity >= 7) {
-      alerts.push({
+      pushUnique({
         alertKey: `student:${st.studentProfileId}:inactivity`,
         studentProfileId: st.studentProfileId,
         studentUserId: st.studentUserId,
@@ -154,7 +208,7 @@ export function evaluateEarlyWarningSignals(input: {
       (st.totalAttempts >= 3 && st.averageMasteryScore < 55) ||
       st.foundationNeededCount >= 2
     ) {
-      alerts.push({
+      pushUnique({
         alertKey: `student:${st.studentProfileId}:low_foundation`,
         studentProfileId: st.studentProfileId,
         studentUserId: st.studentUserId,
@@ -178,7 +232,7 @@ export function evaluateEarlyWarningSignals(input: {
       });
     }
 
-    // Rule 4: Slow response struggle (>= 2x median or >= 75s per question AND accuracy < 65%)
+    // Rule 4: Slow response struggle (>= 2x median or >= 60s per question AND accuracy < 65%)
     const slowThresholdMs = Math.max(60_000, Math.round(medianResponseMs * 2));
     if (
       st.totalAttempts >= 3 &&
@@ -187,7 +241,7 @@ export function evaluateEarlyWarningSignals(input: {
       st.overallAccuracyPercent < 65
     ) {
       const avgSec = Math.round(st.avgResponseTimeMs / 1000);
-      alerts.push({
+      pushUnique({
         alertKey: `student:${st.studentProfileId}:slow_response`,
         studentProfileId: st.studentProfileId,
         studentUserId: st.studentUserId,
@@ -208,6 +262,115 @@ export function evaluateEarlyWarningSignals(input: {
         },
       });
     }
+
+    // Rule 5: Low Oral Reading Fluency (WCPM below 85% of stage norm, accuracy < 80%, or needs_support)
+    const orf = st.oralFluency;
+    if (
+      orf &&
+      (orf.benchmarkStatus === 'needs_support' ||
+        orf.latestWcpm < Math.round(orf.benchmarkWcpm * 0.85) ||
+        orf.accuracyPct < 80)
+    ) {
+      const isCritical =
+        orf.latestWcpm < Math.round(orf.benchmarkWcpm * 0.65) || orf.accuracyPct < 70;
+      pushUnique({
+        alertKey: `student:${st.studentProfileId}:low_oral_fluency`,
+        studentProfileId: st.studentProfileId,
+        studentUserId: st.studentUserId,
+        studentName: st.studentName,
+        classroomId: st.classroomId,
+        classroomName: st.classroomName,
+        alertType: 'low_oral_fluency',
+        severity: isCritical ? 'critical' : 'high',
+        titleAr: `انخفاض الطلاقة القرائية (${orf.latestWcpm} WCPM مقابل ${orf.benchmarkWcpm})`,
+        evidenceSummaryAr: `سجّل ${st.studentName} سرعة ${orf.latestWcpm} كلمة صحيحة/دقيقة بدقة ${orf.accuracyPct}% في نص «${orf.passageTitleAr}»، دون العتبة المرحلية التأسيسية (${orf.benchmarkWcpm} كلمة/دقيقة).`,
+        recommendedActionAr:
+          'تخصيص قراءة جهرية مكررة لفقرة مضبوطة بالشكل (٥ دقائق يوميًا) ومتابعة الأنشطة المنزلية مع ولي الأمر.',
+        recommendedSkillId: orf.recommendedSkillId ?? st.lowestMasterySkillId,
+        recommendedSkillTitle: orf.recommendedSkillTitle ?? st.lowestMasterySkillTitle,
+        metrics: {
+          latestWcpm: orf.latestWcpm,
+          benchmarkWcpm: orf.benchmarkWcpm,
+          accuracyPct: orf.accuracyPct,
+          attemptsCount: orf.attemptsCount,
+        },
+      });
+    }
+
+    // Rule 6: Writing Rubric Deficit (low rubric score < 65, criterion <= 10/20, or needs_revision)
+    const wr = st.writingDeficit;
+    if (
+      wr &&
+      (wr.effectiveScore < 65 ||
+        wr.status === 'needs_revision' ||
+        wr.needsRevisionCount >= 2 ||
+        (wr.weakestCriterionScore !== null && wr.weakestCriterionScore <= 10))
+    ) {
+      const isCritical = wr.effectiveScore < 50 || wr.needsRevisionCount >= 2;
+      const weakLabel = wr.weakestCriterionLabelAr ?? 'معايير البناء واللغة';
+      pushUnique({
+        alertKey: `student:${st.studentProfileId}:writing_rubric_deficit`,
+        studentProfileId: st.studentProfileId,
+        studentUserId: st.studentUserId,
+        studentName: st.studentName,
+        classroomId: st.classroomId,
+        classroomName: st.classroomName,
+        alertType: 'writing_rubric_deficit',
+        severity: isCritical ? 'critical' : 'high',
+        titleAr: `تعثّر في معايير الكتابة (${wr.effectiveScore}/100 · أضعف معيار: ${weakLabel})`,
+        evidenceSummaryAr: `حصل ${st.studentName} على ${wr.effectiveScore}/100 في موضوع «${wr.promptTitleAr}»${
+          wr.weakestCriterionScore !== null
+            ? ` مع تراجع معيار «${weakLabel}» إلى ${wr.weakestCriterionScore}/${wr.weakestCriterionMax}`
+            : ''
+        }${wr.needsRevisionCount > 0 ? ` (${wr.needsRevisionCount} مسودات بانتظار التحسين)` : ''}.`,
+        recommendedActionAr: `توجيه الطالب لمراجعة معيار «${weakLabel}» وإعادة تحرير المسودة بمساعدة القوالب المنظمة في ورشة الكتابة.`,
+        recommendedSkillId: wr.recommendedSkillId ?? st.lowestMasterySkillId,
+        recommendedSkillTitle: wr.recommendedSkillTitle ?? st.lowestMasterySkillTitle,
+        metrics: {
+          effectiveScore: wr.effectiveScore,
+          weakestCriterion: weakLabel,
+          weakestCriterionScore: wr.weakestCriterionScore ?? 0,
+          needsRevisionCount: wr.needsRevisionCount,
+        },
+      });
+    }
+
+    // Rule 7: Audio Dictation Deficit (latest < 70%, avg < 75% across >=2 attempts, or >=3 recurring orthographic errors)
+    const dict = st.dictationDeficit;
+    if (
+      dict &&
+      (dict.latestAccuracyPct < 70 ||
+        (dict.attemptsCount >= 2 && dict.averageAccuracyPct < 75) ||
+        dict.dominantErrorCount >= 3)
+    ) {
+      const isCritical = dict.latestAccuracyPct < 55 || dict.dominantErrorCount >= 4;
+      const errLabel = dict.dominantErrorLabelAr ?? 'الرسم الإملائي';
+      pushUnique({
+        alertKey: `student:${st.studentProfileId}:audio_dictation_deficit`,
+        studentProfileId: st.studentProfileId,
+        studentUserId: st.studentUserId,
+        studentName: st.studentName,
+        classroomId: st.classroomId,
+        classroomName: st.classroomName,
+        alertType: 'audio_dictation_deficit',
+        severity: isCritical ? 'critical' : 'high',
+        titleAr: `تعثّر في الإملاء الصوتي (دقة ${dict.latestAccuracyPct}% · ${errLabel})`,
+        evidenceSummaryAr: `بلغت دقة الإملاء الصوتي لدى ${st.studentName} ${dict.latestAccuracyPct}% (بمتوسط ${dict.averageAccuracyPct}% عبر ${dict.attemptsCount} محاولات)${
+          dict.dominantErrorCount > 0
+            ? ` مع تكرار أخطاء «${errLabel}» (${dict.dominantErrorCount} مرات)`
+            : ''
+        }.`,
+        recommendedActionAr: `إسناد تدريب إملائي علاجي مركّز على «${errLabel}» ثم إعادة تمرين الإملاء الصوتي.`,
+        recommendedSkillId: dict.recommendedSkillId ?? st.lowestMasterySkillId,
+        recommendedSkillTitle: dict.recommendedSkillTitle ?? st.lowestMasterySkillTitle,
+        metrics: {
+          latestAccuracyPct: dict.latestAccuracyPct,
+          averageAccuracyPct: dict.averageAccuracyPct,
+          attemptsCount: dict.attemptsCount,
+          dominantErrorCount: dict.dominantErrorCount,
+        },
+      });
+    }
   }
 
   const severityRank: Record<EarlyWarningSeverity, number> = {
@@ -216,7 +379,7 @@ export function evaluateEarlyWarningSignals(input: {
     medium: 2,
   };
 
-  return alerts.sort(
+  return Array.from(alertsByKey.values()).sort(
     (a, b) =>
       severityRank[a.severity] - severityRank[b.severity] ||
       a.studentName.localeCompare(b.studentName, 'ar')

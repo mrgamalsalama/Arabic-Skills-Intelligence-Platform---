@@ -10,6 +10,7 @@ import { recordAuditLog } from '../repositories/auditRepository.ts';
 import {
   getOrganizationStatusById,
   getUserOrgMembership,
+  listUserMemberships,
 } from '../repositories/organizationsRepository.ts';
 import { syncAuthenticatedUser } from '../repositories/usersRepository.ts';
 import {
@@ -273,4 +274,127 @@ export function requirePermission(permission: Permission) {
 
     return next();
   };
+}
+
+export type VerifiedOrgContextResult =
+  | { ok: true; context: TenantContext }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Resolves and verifies the active organization context strictly on the server:
+ * - Never trusts a client-supplied organizationId without verifying active membership.
+ * - If no selector is supplied and the user belongs to exactly 1 active org, resolves it.
+ * - If the user belongs to 0 or multiple orgs without a valid verified selection, rejects.
+ * - Never falls back to an unscoped (null) organization query.
+ */
+export async function resolveVerifiedOrgContext(
+  req: AuthRequest,
+  rawRequestedOrgId?: unknown
+): Promise<VerifiedOrgContextResult> {
+  if (!req.authUser) {
+    return { ok: false, status: 401, error: 'يلزم تسجيل الدخول أولًا.' };
+  }
+
+  const candidate =
+    rawRequestedOrgId !== undefined
+      ? rawRequestedOrgId
+      : req.query?.organizationId ??
+        (req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>).organizationId
+          : undefined);
+
+  const hasExplicitSelector =
+    candidate !== undefined &&
+    candidate !== null &&
+    candidate !== '' &&
+    candidate !== 'null';
+
+  let targetOrgId: number | null = null;
+  if (hasExplicitSelector) {
+    const parsed = Number(candidate);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      return { ok: false, status: 400, error: 'معرّف المؤسسة غير صالح.' };
+    }
+    targetOrgId = parsed;
+  }
+
+  if (targetOrgId === null) {
+    const memberships = await listUserMemberships(req.authUser.id);
+    const activeMemberships = memberships.filter((m) => m.status === 'active');
+    if (activeMemberships.length === 1) {
+      targetOrgId = activeMemberships[0].organizationId;
+    } else if (activeMemberships.length === 0) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'يلزم الانتماء إلى مؤسسة نشطة موثّقة لتنفيذ هذا الطلب.',
+      };
+    } else {
+      return {
+        ok: false,
+        status: 400,
+        error: 'لديك عضوية في أكثر من مؤسسة؛ يرجى تحديد المؤسسة النشطة لتنفيذ الطلب.',
+      };
+    }
+  }
+
+  const membership = await getUserOrgMembership(req.authUser.id, targetOrgId);
+
+  if (req.authUser.platformRole === 'platform_super_admin') {
+    const orgRecord = await getOrganizationStatusById(targetOrgId);
+    if (!orgRecord) {
+      return { ok: false, status: 404, error: 'المؤسسة المطلوبة غير موجودة.' };
+    }
+    const ctx: TenantContext = {
+      organizationId: targetOrgId,
+      role: 'platform_super_admin',
+      memberId: membership?.id ?? null,
+      delegatedPermissions: [],
+    };
+    req.tenant = ctx;
+    return { ok: true, context: ctx };
+  }
+
+  if (!membership || membership.status !== 'active') {
+    void recordAuditLog({
+      organizationId: targetOrgId,
+      actorUserId: req.authUser.id,
+      actorRole: 'unauthorized',
+      action: 'tenant.access_denied',
+      resourceType: 'organization',
+      resourceId: String(targetOrgId),
+      metadataJson: { path: req.originalUrl, method: req.method },
+      ipAddress: extractClientIp(req),
+    });
+    return {
+      ok: false,
+      status: 403,
+      error: 'غير مصرح لك بالوصول إلى بيانات هذه المؤسسة.',
+    };
+  }
+
+  const orgRecord = await getOrganizationStatusById(targetOrgId);
+  if (!orgRecord) {
+    return { ok: false, status: 404, error: 'المؤسسة المطلوبة غير موجودة.' };
+  }
+  if (orgRecord.status === 'suspended') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'تم إيقاف هذه المؤسسة مؤقتًا من قِبل إدارة المنصة.',
+    };
+  }
+
+  const memberRole = membership.role as UserRole;
+  const ctx: TenantContext = {
+    organizationId: targetOrgId,
+    role: memberRole,
+    memberId: membership.id,
+    delegatedPermissions: sanitizeDelegatedPermissions(
+      memberRole,
+      membership.delegatedPermissionsJson ?? []
+    ),
+  };
+  req.tenant = ctx;
+  return { ok: true, context: ctx };
 }

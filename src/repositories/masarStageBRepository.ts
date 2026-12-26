@@ -15,10 +15,19 @@ import {
   remediationPlans,
   skills,
   students,
+  studentSkillMastery,
   subjects,
   teachers,
   users,
 } from '../db/schema.ts';
+import {
+  assertMandatoryIdempotencyKey,
+  computeDispatchRequestFingerprint,
+  IdempotencyConflictError,
+  parseValidatedScore,
+  type RemediationPlanType,
+} from '../shared/remediationValidation.ts';
+import { resolvePrimaryPrerequisiteSkillId } from './studentIdentity.ts';
 import {
   MASAR_DOMAIN_META,
   MASAR_PRESCRIPTION_TIER_META,
@@ -544,11 +553,18 @@ async function resolveTeacherProfileIdForDispatch(params: {
   );
 }
 
+function mapMasarTierToPlanType(tier: MasarPrescriptionTier): RemediationPlanType {
+  if (tier === 'enrichment_excellence') return 'enrichment';
+  if (tier === 'advanced_reinforcement') return 'reinforcement';
+  return 'remediation';
+}
+
 export async function dispatchMasarPrescriptionGroups(params: {
   organizationId: number;
   classroomId: number;
   dueAt?: string | null;
   createRemediationPlans: boolean;
+  idempotencyKey: string;
   groups: Array<{
     tier: MasarPrescriptionTier;
     skillId: number;
@@ -565,6 +581,7 @@ export async function dispatchMasarPrescriptionGroups(params: {
   assignmentsCreated: number;
   submissionsCreated: number;
   remediationPlansCreated: number;
+  idempotentReplay: boolean;
   dispatchedGroups: Array<{
     tier: MasarPrescriptionTier;
     assignmentId: number;
@@ -574,6 +591,8 @@ export async function dispatchMasarPrescriptionGroups(params: {
     remediationCreatedCount: number;
   }>;
 }> {
+  const normalizedKey = assertMandatoryIdempotencyKey(params.idempotencyKey);
+
   if (params.groups.length === 0) {
     throw new Error('يرجى تحديد مجموعة واحدة على الأقل قبل إرسال الواجبات.');
   }
@@ -648,152 +667,258 @@ export async function dispatchMasarPrescriptionGroups(params: {
     }
   }
 
-  let assignmentsCreated = 0;
-  let submissionsCreated = 0;
-  let remediationPlansCreated = 0;
-  const dispatchedGroups: Array<{
-    tier: MasarPrescriptionTier;
-    assignmentId: number;
-    title: string;
-    skillTitle: string;
-    studentsCount: number;
-    remediationCreatedCount: number;
-  }> = [];
+  const requestFingerprint = computeDispatchRequestFingerprint({
+    organizationId: params.organizationId,
+    classroomId: cls.id,
+    dueAt: params.dueAt ?? null,
+    createRemediationPlans: params.createRemediationPlans,
+    groups: params.groups.map((g) => ({
+      tier: g.tier,
+      skillId: g.skillId,
+      studentUserIds: Array.from(new Set(g.studentUserIds)).sort((a, b) => a - b),
+      targetMasteryScore: g.targetMasteryScore,
+      title: g.title?.trim() ?? null,
+      instructions: g.instructions?.trim() ?? null,
+      includeRemediation: g.includeRemediation ?? null,
+    })),
+  });
 
-  for (const group of params.groups) {
-    const skill = skillMap.get(group.skillId);
-    if (!skill) {
-      throw new Error(`المهارة المختارة للمجموعة (${group.tier}) غير موجودة.`);
+  const primaryPrereqBySkill = new Map<number, number | null>();
+  for (const sid of skillIds) {
+    primaryPrereqBySkill.set(sid, await resolvePrimaryPrerequisiteSkillId(sid));
+  }
+
+  return await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`masar_intervention:${params.organizationId}:${cls.id}`}))`
+    );
+
+    const [existingBatch] = await tx
+      .select()
+      .from(interventionBatches)
+      .where(
+        and(
+          eq(interventionBatches.organizationId, params.organizationId),
+          eq(interventionBatches.dispatchIdempotencyKey, normalizedKey)
+        )
+      )
+      .limit(1);
+
+    if (existingBatch) {
+      if (
+        existingBatch.dispatchRequestFingerprint &&
+        existingBatch.dispatchRequestFingerprint !== requestFingerprint
+      ) {
+        throw new IdempotencyConflictError();
+      }
+
+      const rawGroups = Array.isArray(existingBatch.groupsSummaryJson)
+        ? (existingBatch.groupsSummaryJson as Array<Record<string, unknown>>)
+        : [];
+      const replayedGroups = rawGroups.map((g) => ({
+        tier: String(g.tier ?? 'targeted_mastery') as MasarPrescriptionTier,
+        assignmentId: Number(g.assignmentId ?? 0),
+        title: String(g.title ?? ''),
+        skillTitle: String(g.skillTitle ?? ''),
+        studentsCount: Number(g.studentsCount ?? 0),
+        remediationCreatedCount: Number(g.remediationCreatedCount ?? 0),
+      }));
+      const replayedSubmissions = replayedGroups.reduce((sum, g) => sum + g.studentsCount, 0);
+
+      return {
+        assignmentsCreated: existingBatch.assignmentsCreated,
+        submissionsCreated: replayedSubmissions,
+        remediationPlansCreated: existingBatch.remediationPlansCreated,
+        idempotentReplay: true,
+        dispatchedGroups: replayedGroups,
+      };
     }
 
-    const validProfileIds = Array.from(
-      new Set(
-        group.studentUserIds
-          .map((uid) => userToProfileMap.get(uid))
-          .filter((id): id is number => typeof id === 'number')
-      )
-    );
-    if (validProfileIds.length === 0) continue;
-
-    const meta = MASAR_PRESCRIPTION_TIER_META[group.tier];
-    const cleanTargetMastery = Math.max(60, Math.min(100, Math.round(group.targetMasteryScore)));
-    const rawTitle = group.title?.trim();
-    const finalTitle = rawTitle
-      ? rawTitle.startsWith('[مسار]')
-        ? rawTitle
-        : `[مسار] ${rawTitle}`
-      : `[مسار] ${meta.shortAr} — ${skill.title}`;
-    const finalInstructions =
-      group.instructions?.trim() || meta.defaultInstructionsAr;
-
-    const [createdAssignment] = await db
-      .insert(assignments)
+    const now = new Date();
+    const [insertedBatch] = await tx
+      .insert(interventionBatches)
       .values({
         organizationId: params.organizationId,
         classroomId: cls.id,
-        teacherId: teacherProfileId,
-        skillId: skill.id,
-        title: finalTitle,
-        instructions: finalInstructions,
-        targetMasteryScore: cleanTargetMastery,
-        dueAt: parsedDueAt,
-        status: 'active',
+        createdByUserId: params.actorUserId,
+        batchTitle: `حزمة واجبات مسار المتمايزة — ${cls.name}`,
+        dispatchIdempotencyKey: normalizedKey,
+        dispatchRequestFingerprint: requestFingerprint,
+        groupsSummaryJson: [],
+        remediationPlansCreated: 0,
+        assignmentsCreated: 0,
       })
-      .returning({ id: assignments.id });
+      .returning();
 
-    assignmentsCreated += 1;
+    let assignmentsCreated = 0;
+    let submissionsCreated = 0;
+    let remediationPlansCreated = 0;
+    const dispatchedGroups: Array<{
+      tier: MasarPrescriptionTier;
+      assignmentId: number;
+      title: string;
+      skillTitle: string;
+      studentsCount: number;
+      remediationCreatedCount: number;
+    }> = [];
 
-    // Insert group-targeted assignment submissions ONLY for this group's students
-    const submissionRows = validProfileIds.map((studentId) => ({
-      organizationId: params.organizationId,
-      assignmentId: createdAssignment.id,
-      studentId,
-      status: 'not_started',
-    }));
+    for (let idx = 0; idx < params.groups.length; idx++) {
+      const group = params.groups[idx];
+      const skill = skillMap.get(group.skillId);
+      if (!skill) {
+        throw new Error(`المهارة المختارة للمجموعة (${group.tier}) غير موجودة.`);
+      }
 
-    const insertedSubs = await db
-      .insert(assignmentSubmissions)
-      .values(submissionRows)
-      .onConflictDoNothing()
-      .returning({ id: assignmentSubmissions.id });
+      const validProfileIds = Array.from(
+        new Set(
+          group.studentUserIds
+            .map((uid) => userToProfileMap.get(uid))
+            .filter((id): id is number => typeof id === 'number')
+        )
+      );
+      if (validProfileIds.length === 0) continue;
 
-    submissionsCreated += insertedSubs.length;
+      const meta = MASAR_PRESCRIPTION_TIER_META[group.tier];
+      const cleanTargetMastery = Math.max(60, Math.min(100, Math.round(group.targetMasteryScore)));
+      const rawTitle = group.title?.trim();
+      const finalTitle = rawTitle
+        ? rawTitle.startsWith('[مسار]')
+          ? rawTitle
+          : `[مسار] ${rawTitle}`
+        : `[مسار] ${meta.shortAr} — ${skill.title}`;
+      const finalInstructions =
+        group.instructions?.trim() || meta.defaultInstructionsAr;
 
-    let groupRemediationCount = 0;
-    const shouldCreateRem =
-      params.createRemediationPlans &&
-      (group.includeRemediation ?? meta.defaultCreateRemediation);
+      const assignIdempotencyKey = `${normalizedKey}:m${idx}:${group.tier}:${skill.id}`;
+      const insertedAssignments = await tx
+        .insert(assignments)
+        .values({
+          organizationId: params.organizationId,
+          classroomId: cls.id,
+          teacherId: teacherProfileId,
+          skillId: skill.id,
+          title: finalTitle,
+          instructions: finalInstructions,
+          targetMasteryScore: cleanTargetMastery,
+          dueAt: parsedDueAt,
+          status: 'active',
+          dispatchIdempotencyKey: assignIdempotencyKey,
+          dispatchRequestFingerprint: requestFingerprint,
+        })
+        .onConflictDoNothing()
+        .returning({ id: assignments.id });
 
-    if (shouldCreateRem) {
-      // Deduplicate against already active/in_progress plans for (org, student, skill)
-      const existingPlans = await db
-        .select({ studentId: remediationPlans.studentId })
-        .from(remediationPlans)
-        .where(
-          and(
-            eq(remediationPlans.organizationId, params.organizationId),
-            eq(remediationPlans.skillId, skill.id),
-            inArray(remediationPlans.studentId, validProfileIds),
-            inArray(remediationPlans.status, ['active', 'in_progress'])
-          )
-        );
+      const createdAssignment = insertedAssignments[0];
+      if (!createdAssignment) continue;
+      assignmentsCreated += 1;
 
-      const alreadyPlannedSet = new Set(existingPlans.map((p) => p.studentId));
-      const toPlan = validProfileIds.filter((sid) => !alreadyPlannedSet.has(sid));
+      // Insert group-targeted assignment submissions ONLY for this group's students
+      const submissionRows = validProfileIds.map((studentId) => ({
+        organizationId: params.organizationId,
+        assignmentId: createdAssignment.id,
+        studentId,
+        status: 'not_started',
+      }));
 
-      if (toPlan.length > 0) {
-        const insertedRem = await db
+      const insertedSubs = await tx
+        .insert(assignmentSubmissions)
+        .values(submissionRows)
+        .onConflictDoNothing()
+        .returning({ id: assignmentSubmissions.id });
+
+      submissionsCreated += insertedSubs.length;
+
+      let groupRemediationCount = 0;
+      const shouldCreateRem =
+        params.createRemediationPlans &&
+        (group.includeRemediation ?? meta.defaultCreateRemediation);
+
+      if (shouldCreateRem) {
+        const planType = mapMasarTierToPlanType(group.tier);
+        const prereqId = primaryPrereqBySkill.get(skill.id) ?? null;
+
+        const masteryRows = await tx
+          .select({
+            studentId: studentSkillMastery.studentId,
+            masteryScore: studentSkillMastery.masteryScore,
+            attemptsCount: studentSkillMastery.attemptsCount,
+          })
+          .from(studentSkillMastery)
+          .where(
+            and(
+              eq(studentSkillMastery.organizationId, params.organizationId),
+              eq(studentSkillMastery.skillId, skill.id),
+              inArray(studentSkillMastery.studentId, validProfileIds)
+            )
+          );
+        const masteryByStudent = new Map(masteryRows.map((m) => [m.studentId, m]));
+
+        const insertedRem = await tx
           .insert(remediationPlans)
           .values(
-            toPlan.map((studentId) => ({
-              organizationId: params.organizationId,
-              studentId,
-              skillId: skill.id,
-              triggerErrorType: 'masar_growth_gap',
-              assignedByUserId: params.actorUserId,
-              status: 'active',
-              interventionNotes: `خطة تدخل تلقائية من مجموعات «مسار» (${meta.titleAr}) — الهدف: إتقان ${cleanTargetMastery}%.`,
-            }))
+            validProfileIds.map((studentId) => {
+              const m = masteryByStudent.get(studentId);
+              const hasPriorAttempts = Boolean(m && m.attemptsCount > 0);
+              const validatedPreScore = hasPriorAttempts
+                ? parseValidatedScore(m!.masteryScore, 'preScore')
+                : null;
+              return {
+                organizationId: params.organizationId,
+                studentId,
+                skillId: skill.id,
+                planType,
+                interventionBatchId: insertedBatch.id,
+                prerequisiteSkillId: prereqId,
+                triggerErrorType: 'masar_growth_gap',
+                assignedByUserId: params.actorUserId,
+                status: 'active',
+                interventionNotes: `خطة تدخل تلقائية من مجموعات «مسار» (${meta.titleAr}) — الهدف: إتقان ${cleanTargetMastery}%.`,
+                preScore: validatedPreScore,
+                preScoreSource: validatedPreScore !== null ? 'prior_mastery' : 'none',
+                preScoreLockedAt: validatedPreScore !== null ? now : null,
+                closureType: null,
+                closureReason: null,
+              };
+            })
           )
+          .onConflictDoNothing()
           .returning({ id: remediationPlans.id });
 
         groupRemediationCount = insertedRem.length;
         remediationPlansCreated += insertedRem.length;
       }
+
+      dispatchedGroups.push({
+        tier: group.tier,
+        assignmentId: createdAssignment.id,
+        title: finalTitle,
+        skillTitle: skill.title,
+        studentsCount: validProfileIds.length,
+        remediationCreatedCount: groupRemediationCount,
+      });
     }
 
-    dispatchedGroups.push({
-      tier: group.tier,
-      assignmentId: createdAssignment.id,
-      title: finalTitle,
-      skillTitle: skill.title,
-      studentsCount: validProfileIds.length,
-      remediationCreatedCount: groupRemediationCount,
-    });
-  }
+    if (dispatchedGroups.length === 0) {
+      throw new Error('لم يتم العثور على طلاب مسجلين فعليًا في الفصل ضمن المجموعات المختارة.');
+    }
 
-  if (dispatchedGroups.length === 0) {
-    throw new Error('لم يتم العثور على طلاب مسجلين فعليًا في الفصل ضمن المجموعات المختارة.');
-  }
+    await tx
+      .update(interventionBatches)
+      .set({
+        groupsSummaryJson: dispatchedGroups.map((g) => ({
+          tier: g.tier,
+          assignmentId: g.assignmentId,
+          title: g.title,
+          skillTitle: g.skillTitle,
+          studentsCount: g.studentsCount,
+          remediationCreatedCount: g.remediationCreatedCount,
+        })),
+        remediationPlansCreated,
+        assignmentsCreated,
+      })
+      .where(eq(interventionBatches.id, insertedBatch.id));
 
-  // Record in intervention_batches & audit_logs for complete school traceability
-  await Promise.all([
-    db.insert(interventionBatches).values({
-      organizationId: params.organizationId,
-      classroomId: cls.id,
-      createdByUserId: params.actorUserId,
-      batchTitle: `حزمة واجبات مسار المتمايزة — ${cls.name}`,
-      groupsSummaryJson: dispatchedGroups.map((g) => ({
-        tier: g.tier,
-        assignmentId: g.assignmentId,
-        skillTitle: g.skillTitle,
-        studentsCount: g.studentsCount,
-        remediationCreatedCount: g.remediationCreatedCount,
-      })),
-      remediationPlansCreated,
-      assignmentsCreated,
-    }),
-    db.insert(auditLogs).values({
+    await tx.insert(auditLogs).values({
       organizationId: params.organizationId,
       actorUserId: params.actorUserId,
       actorRole: params.actorRole,
@@ -801,6 +926,8 @@ export async function dispatchMasarPrescriptionGroups(params: {
       resourceType: 'classroom',
       resourceId: String(cls.id),
       metadataJson: {
+        batchId: insertedBatch.id,
+        idempotencyKey: normalizedKey,
         classroomName: cls.name,
         assignmentsCreated,
         submissionsCreated,
@@ -812,15 +939,16 @@ export async function dispatchMasarPrescriptionGroups(params: {
         })),
       },
       ipAddress: params.ipAddress ?? null,
-    }),
-  ]);
+    });
 
-  return {
-    assignmentsCreated,
-    submissionsCreated,
-    remediationPlansCreated,
-    dispatchedGroups,
-  };
+    return {
+      assignmentsCreated,
+      submissionsCreated,
+      remediationPlansCreated,
+      idempotentReplay: false,
+      dispatchedGroups,
+    };
+  });
 }
 
 // ============================================================================

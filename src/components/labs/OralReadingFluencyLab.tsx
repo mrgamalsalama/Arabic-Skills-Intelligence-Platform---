@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient.ts';
 import {
+  ORF_BENCHMARK_DISCLAIMER_AR,
   ORF_BENCHMARK_STATUS_META,
   ORF_STAGE_BENCHMARKS,
   type OralFluencyAttemptDto,
@@ -446,12 +447,15 @@ export function OralReadingFluencyLab({ organizationId }: OralReadingFluencyLabP
             })}
           </div>
           <div className="text-xs text-slate-600 tabular-nums">
-            المعيار المرحلي المستهدف:{' '}
+            المعيار التأسيسي الأولي:{' '}
             <span className="font-bold text-[#0F5C5C]">{stageNorm.benchmarkWcpm} كلمة/دقيقة</span>
             {' · '}المستوى المتفوّق:{' '}
             <span className="font-semibold text-emerald-700">{stageNorm.stretchWcpm}+</span>
           </div>
         </div>
+        <p className="text-[11px] text-slate-500 leading-relaxed">
+          {ORF_BENCHMARK_DISCLAIMER_AR}
+        </p>
 
         {/* Passage Selector Cards */}
         <div className="grid sm:grid-cols-2 gap-3">

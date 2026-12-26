@@ -1,5 +1,10 @@
 import type { UserRole } from './rbac.ts';
 import type { ErrorType, GradeBand } from './questions.ts';
+import {
+  LEGACY_OPEN_REMEDIATION_STATUSES,
+  parseNumericScoreOrNull,
+  type RemediationClosureType,
+} from './remediationValidation.ts';
 import type {
   ExecutiveDomainMetricDto,
   ExecutiveRemediationImpactDto,
@@ -141,9 +146,13 @@ export function computeParentHomeSupportTips(input: HomeSupportTipInput): string
 
 export interface RemediationEffectivenessInput {
   status: string;
+  closureType?: RemediationClosureType | string | null;
   preScore: number | null;
   postScore: number | null;
-  currentMasteryScore: number;
+  verificationScore?: number | null;
+  hasCompletedRemediationSession?: boolean;
+  /** Deprecated: kept optional for backward caller compatibility; NEVER substituted for postScore */
+  currentMasteryScore?: number;
 }
 
 export function computeRemediationEffectiveness(
@@ -153,37 +162,99 @@ export function computeRemediationEffectiveness(
   let activePlans = 0;
   let completedPlans = 0;
   let dismissedPlans = 0;
+
+  // Strictly mutually exclusive, collectively exhaustive (MECE) partition of completedPlans:
+  let evaluatedRemediationPlansCount = 0;
+  let remediationCompletedMissingPostScoreCount = 0;
+  let remediationCompletedWithoutSessionCount = 0;
+  let independentVerificationOnlyCount = 0;
+  let manualTeacherCompletedCount = 0;
+  let legacyUnclassifiedCompletedCount = 0;
+
   let improvedPlansCount = 0;
 
-  const preScores: number[] = [];
+  const preScoresForGain: number[] = [];
   const postScores: number[] = [];
-  const deltas: number[] = [];
+  const masteryGains: number[] = [];
+  const verificationScores: number[] = [];
+  const verificationGains: number[] = [];
 
   for (const plan of plans) {
-    if (plan.status === 'active' || plan.status === 'in_progress') {
+    if ((LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(plan.status)) {
       activePlans += 1;
-    } else if (plan.status === 'completed') {
-      completedPlans += 1;
-    } else if (plan.status === 'dismissed') {
+      continue;
+    }
+
+    if (plan.status === 'dismissed') {
       dismissedPlans += 1;
+      continue;
     }
 
-    const pre = plan.preScore;
-    const effectivePost = plan.postScore !== null ? plan.postScore : plan.currentMasteryScore;
+    if (plan.status !== 'completed') {
+      continue;
+    }
 
-    if (pre !== null) {
-      preScores.push(pre);
-      postScores.push(effectivePost);
-      const delta = effectivePost - pre;
-      deltas.push(delta);
-      if (delta >= 5) {
-        improvedPlansCount += 1;
+    completedPlans += 1;
+
+    const closure = plan.closureType ?? null;
+    const pre = parseNumericScoreOrNull(plan.preScore);
+    const post = parseNumericScoreOrNull(plan.postScore);
+    const verification = parseNumericScoreOrNull(plan.verificationScore ?? null);
+    const hasSession = plan.hasCompletedRemediationSession === true;
+
+    // 1. Manual teacher closure is reported separately and NEVER included in remediation impact averages
+    if (closure === 'manual_teacher_completed') {
+      manualTeacherCompletedCount += 1;
+      continue;
+    }
+
+    // 2. Independent verification without prior remediation is reported separately
+    if (closure === 'independent_verification_only') {
+      independentVerificationOnlyCount += 1;
+      continue;
+    }
+
+    // 3. Remediation-based completion (with or without subsequent independent verification)
+    if (closure === 'remediation_completed' || closure === 'remediation_and_verified') {
+      if (!hasSession) {
+        remediationCompletedWithoutSessionCount += 1;
+        continue;
       }
+      if (post === null) {
+        remediationCompletedMissingPostScoreCount += 1;
+        continue;
+      }
+
+      // Member of P_rem: proven remediation intervention + completed linked session + valid postScore
+      evaluatedRemediationPlansCount += 1;
+      postScores.push(post);
+
+      // Member of P_gain (subset of P_rem with valid preScore)
+      if (pre !== null) {
+        preScoresForGain.push(pre);
+        const delta = post - pre;
+        masteryGains.push(delta);
+        if (delta >= 5) {
+          improvedPlansCount += 1;
+        }
+      }
+
+      // Member of P_ver (subset of P_rem with remediation_and_verified + valid verificationScore)
+      if (closure === 'remediation_and_verified' && verification !== null) {
+        verificationScores.push(verification);
+        if (pre !== null) {
+          verificationGains.push(verification - pre);
+        }
+      }
+      continue;
     }
+
+    // 4. Legacy or unclassified completed plans (closureType === null or unknown)
+    legacyUnclassifiedCompletedCount += 1;
   }
 
-  const avg = (arr: number[]) =>
-    arr.length === 0 ? 0 : Math.round((arr.reduce((s, v) => s + v, 0) / arr.length) * 10) / 10;
+  const avgOrNull = (arr: number[]): number | null =>
+    arr.length === 0 ? null : Math.round((arr.reduce((s, v) => s + v, 0) / arr.length) * 10) / 10;
 
   const actionableTotal = totalPlans - dismissedPlans;
   const completionRate =
@@ -195,9 +266,20 @@ export function computeRemediationEffectiveness(
     completedPlans,
     dismissedPlans,
     completionRate,
-    averagePreScore: avg(preScores),
-    averagePostScore: avg(postScores),
-    averageMasteryGain: avg(deltas),
+    evaluatedRemediationPlansCount,
+    remediationCompletedMissingPostScoreCount,
+    remediationCompletedWithoutSessionCount,
+    independentVerificationOnlyCount,
+    manualTeacherCompletedCount,
+    legacyUnclassifiedCompletedCount,
+    remediationGainSampleCount: masteryGains.length,
+    verifiedAfterRemediationCount: verificationScores.length,
+    verificationGainSampleCount: verificationGains.length,
+    averagePreScore: avgOrNull(preScoresForGain),
+    averagePostScore: avgOrNull(postScores),
+    averageMasteryGain: avgOrNull(masteryGains),
+    averageVerificationScore: avgOrNull(verificationScores),
+    averageVerificationGain: avgOrNull(verificationGains),
     improvedPlansCount,
   };
 }

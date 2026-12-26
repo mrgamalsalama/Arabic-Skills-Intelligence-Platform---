@@ -51,6 +51,14 @@ import {
   type AssignmentStatus,
   type SubmissionStatus,
 } from '../shared/teacherAnalytics.ts';
+import {
+  assertValidPlanStatusClosure,
+  DomainValidationError,
+  LEGACY_OPEN_REMEDIATION_STATUSES,
+  parseValidatedScore,
+  type RemediationClosureType,
+  type RemediationPlanType,
+} from '../shared/remediationValidation.ts';
 import type {
   PracticeDashboardDto,
   PracticeSessionStateDto,
@@ -334,7 +342,7 @@ export async function getStudentPracticeDashboard(params: {
             and(
               eq(remediationPlans.organizationId, organizationId),
               eq(remediationPlans.studentId, studentId),
-              inArray(remediationPlans.status, ['active', 'in_progress'])
+              inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
             )
           )
           .orderBy(desc(remediationPlans.createdAt))
@@ -512,14 +520,23 @@ export async function getStudentPracticeDashboard(params: {
         skillId: plan.skillId,
         skillCode,
         skillTitle,
+        planType: (plan.planType as RemediationPlanType) ?? 'remediation',
         prerequisiteSkillId: plan.prerequisiteSkillId,
         prerequisiteSkillCode: preSkill?.skillCode ?? null,
         prerequisiteSkillTitle: preSkill?.title ?? null,
         triggerErrorType: plan.triggerErrorType,
         status: plan.status,
         interventionNotes: plan.interventionNotes,
-        preScore: plan.preScore ? Math.round(Number(plan.preScore)) : null,
-        postScore: plan.postScore ? Math.round(Number(plan.postScore)) : null,
+        preScore: plan.preScore !== null ? Math.round(Number(plan.preScore)) : null,
+        preScoreSource: plan.preScoreSource ?? null,
+        preScoreLockedAt: plan.preScoreLockedAt ? plan.preScoreLockedAt.toISOString() : null,
+        postScore: plan.postScore !== null ? Math.round(Number(plan.postScore)) : null,
+        verificationScore:
+          plan.verificationScore !== null ? Math.round(Number(plan.verificationScore)) : null,
+        verifiedAt: plan.verifiedAt ? plan.verifiedAt.toISOString() : null,
+        closureType: (plan.closureType as RemediationClosureType | null) ?? null,
+        closureReason: plan.closureReason ?? null,
+        interventionBatchId: plan.interventionBatchId ?? null,
         createdAt: plan.createdAt.toISOString(),
       };
     });
@@ -564,20 +581,26 @@ export async function getStudentPracticeDashboard(params: {
     let recommendedAction: PracticeDashboardDto['recommendedAction'] = null;
     if (remediationDtos.length > 0) {
       const rem = remediationDtos[0];
-      const targetId =
-        rem.prerequisiteSkillId && (qCountMap.get(rem.prerequisiteSkillId) ?? 0) > 0
-          ? rem.prerequisiteSkillId
-          : rem.skillId;
+      const remRow = remRows[0];
+      const isTeacherAssigned = Boolean(remRow?.plan.assignedByUserId);
+      const hasMainSkillQuestions = (qCountMap.get(rem.skillId) ?? 0) > 0;
+      const targetId = hasMainSkillQuestions
+        ? rem.skillId
+        : rem.prerequisiteSkillId && (qCountMap.get(rem.prerequisiteSkillId) ?? 0) > 0
+        ? rem.prerequisiteSkillId
+        : rem.skillId;
       const targetSkill = skillItems.find((s) => s.skillId === targetId);
       if (targetSkill && targetSkill.publishedQuestionCount > 0) {
+        const defaultReasonAr = isTeacherAssigned
+          ? 'خطة دعم وتأسيس موجهة من معلمك لترسيخ هذه المهارة بخطوات هادئة وواثقة.'
+          : 'خطة تأسيس علاجية موجهة لمراجعة هذه المهارة وبناء الثقة فيها بخطوات هادئة.';
         recommendedAction = {
           skillId: targetSkill.skillId,
           skillCode: targetSkill.skillCode,
           skillTitle: targetSkill.title,
           sessionType: 'remediation',
-          reasonAr:
-            rem.interventionNotes ||
-            'خطة تأسيس علاجية موجهة لمعالجة الأخطاء المتكررة وبناء الثقة في القاعدة.',
+          remediationPlanId: targetSkill.skillId === rem.skillId ? rem.id : null,
+          reasonAr: rem.interventionNotes || defaultReasonAr,
         };
       }
     }
@@ -684,6 +707,7 @@ export async function startLearningSession(params: {
   studentId: number;
   skillId: number;
   sessionType: SessionType;
+  remediationPlanId?: number | null;
   actorUserId: number;
   actorRole: string;
   ipAddress?: string | null;
@@ -698,8 +722,16 @@ export async function startLearningSession(params: {
     verificationStatus: MasteryStatus;
   };
 }> {
-  const { organizationId, studentId, skillId, sessionType, actorUserId, actorRole, ipAddress } =
-    params;
+  const {
+    organizationId,
+    studentId,
+    skillId,
+    sessionType,
+    remediationPlanId,
+    actorUserId,
+    actorRole,
+    ipAddress,
+  } = params;
 
   const [skillRow] = await db
     .select({
@@ -799,39 +831,109 @@ export async function startLearningSession(params: {
     throw new Error('تعذّر اختيار السؤال الأول للجلسة.');
   }
 
-  const [inserted] = await db
-    .insert(learningSessions)
-    .values({
+  const validatedPlanId =
+    remediationPlanId !== undefined && remediationPlanId !== null ? remediationPlanId : null;
+
+  const inserted = await db.transaction(async (tx) => {
+    const now = new Date();
+    if (validatedPlanId !== null) {
+      const [linkedPlan] = await tx
+        .select()
+        .from(remediationPlans)
+        .where(eq(remediationPlans.id, validatedPlanId))
+        .for('share')
+        .limit(1);
+
+      if (
+        !linkedPlan ||
+        linkedPlan.organizationId !== organizationId ||
+        linkedPlan.studentId !== studentId ||
+        linkedPlan.skillId !== skillId
+      ) {
+        throw new DomainValidationError(
+          'معرّف الخطة العلاجية غير متطابق مع المؤسسة أو الطالب أو المهارة المستهدفة للجلسة.',
+          400,
+          'LEARNING_SESSION_PLAN_SCOPE_MISMATCH'
+        );
+      }
+
+      const isPlanOpen = (LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(
+        linkedPlan.status
+      );
+
+      if (effectiveSessionType === 'remediation') {
+        if (!isPlanOpen) {
+          throw new DomainValidationError(
+            'لا يمكن ربط جلسة علاجية بخطة مغلقة أو مستبعدة.',
+            400,
+            'REMEDIATION_PLAN_NOT_OPEN'
+          );
+        }
+        // Lock preScore before remediation begins and transition open plan to in_progress
+        const nextPreScoreLockedAt = linkedPlan.preScoreLockedAt ?? now;
+        await tx
+          .update(remediationPlans)
+          .set({
+            status: 'in_progress',
+            preScoreLockedAt: nextPreScoreLockedAt,
+          })
+          .where(
+            and(
+              eq(remediationPlans.id, linkedPlan.id),
+              eq(remediationPlans.organizationId, organizationId),
+              eq(remediationPlans.studentId, studentId),
+              eq(remediationPlans.skillId, skillId)
+            )
+          );
+      } else if (effectiveSessionType === 'verification') {
+        if (linkedPlan.status === 'dismissed') {
+          throw new DomainValidationError(
+            'لا يمكن ربط جلسة تحقق بخطة مستبعدة.',
+            400,
+            'REMEDIATION_PLAN_DISMISSED'
+          );
+        }
+      }
+    }
+
+    const [createdSession] = await tx
+      .insert(learningSessions)
+      .values({
+        organizationId,
+        studentId,
+        skillId,
+        remediationPlanId: validatedPlanId,
+        sessionType: effectiveSessionType,
+        status: 'active',
+        currentDifficulty: firstQuestion.difficultyLevel,
+        summaryJson: {
+          answeredCount: 0,
+          correctCount: 0,
+          averageScore: 0,
+          targetQuestionCount,
+          isUnitMasteryExam,
+        },
+      })
+      .returning();
+
+    await tx.insert(auditLogs).values({
       organizationId,
-      studentId,
-      skillId,
-      sessionType: effectiveSessionType,
-      status: 'active',
-      currentDifficulty: firstQuestion.difficultyLevel,
-      summaryJson: {
-        answeredCount: 0,
-        correctCount: 0,
-        averageScore: 0,
+      actorUserId,
+      actorRole,
+      action: 'practice.session_started',
+      resourceType: 'learning_session',
+      resourceId: String(createdSession.id),
+      metadataJson: {
+        skillCode: skillRow.skill.skillCode,
+        sessionType: effectiveSessionType,
+        remediationPlanId: validatedPlanId,
         targetQuestionCount,
         isUnitMasteryExam,
       },
-    })
-    .returning();
+      ipAddress: ipAddress ?? null,
+    });
 
-  await db.insert(auditLogs).values({
-    organizationId,
-    actorUserId,
-    actorRole,
-    action: 'practice.session_started',
-    resourceType: 'learning_session',
-    resourceId: String(inserted.id),
-    metadataJson: {
-      skillCode: skillRow.skill.skillCode,
-      sessionType: effectiveSessionType,
-      targetQuestionCount,
-      isUnitMasteryExam,
-    },
-    ipAddress: ipAddress ?? null,
+    return createdSession;
   });
 
   return {
@@ -840,6 +942,7 @@ export async function startLearningSession(params: {
       organizationId: inserted.organizationId,
       studentId: inserted.studentId,
       skillId: inserted.skillId,
+      remediationPlanId: inserted.remediationPlanId ?? null,
       skillCode: skillRow.skill.skillCode,
       skillTitle: skillRow.skill.title,
       subjectNameAr: skillRow.subjectNameAr,
@@ -1119,6 +1222,8 @@ export async function submitSessionAnswer(params: {
     sessionType,
     responseTimeMs: r.resp.responseTimeMs,
     expectedTimeSec: r.expectedTimeSec,
+    sessionId: r.resp.sessionId,
+    createdAt: r.resp.createdAt,
   }));
 
   const allSkillSignals: AdaptiveResponseSignal[] = allSkillRespRows.map((r) => ({
@@ -1131,6 +1236,8 @@ export async function submitSessionAnswer(params: {
     sessionType: r.sType,
     responseTimeMs: r.resp.responseTimeMs,
     expectedTimeSec: r.expectedTimeSec,
+    sessionId: r.resp.sessionId,
+    createdAt: r.resp.createdAt,
   }));
 
   const answeredQuestionIds = sessionRespRows.map((r) => r.resp.questionId);
@@ -1242,81 +1349,219 @@ export async function submitSessionAnswer(params: {
 
   let remediationTriggered: PracticeSubmitResultDto['remediationTriggered'] = null;
 
-  // Complete existing active remediation plans if student achieved strong mastery in remediation or verification
+  // 9a. Targeted Remediation Closure: ONLY close the explicitly linked plan (session.remediationPlanId)
   if (
     isCompleted &&
-    (sessionType === 'remediation' || verificationPassed === true) &&
-    sessionAvgScore >= 75
+    sessionType === 'remediation' &&
+    sessionAvgScore >= 75 &&
+    session.remediationPlanId !== null
   ) {
-    await db
-      .update(remediationPlans)
-      .set({
-        status: 'completed',
-        postScore: String(masteryMetrics.masteryScore),
-        completedAt: now,
-      })
-      .where(
-        and(
-          eq(remediationPlans.organizationId, organizationId),
-          eq(remediationPlans.studentId, studentId),
-          eq(remediationPlans.skillId, skill.id),
-          inArray(remediationPlans.status, ['active', 'in_progress'])
+    const validatedPostScore = parseValidatedScore(masteryMetrics.masteryScore, 'postScore');
+    await db.transaction(async (tx) => {
+      const [linkedPlan] = await tx
+        .select()
+        .from(remediationPlans)
+        .where(
+          and(
+            eq(remediationPlans.id, session.remediationPlanId!),
+            eq(remediationPlans.organizationId, organizationId),
+            eq(remediationPlans.studentId, studentId),
+            eq(remediationPlans.skillId, skill.id),
+            inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
+          )
         )
-      );
+        .for('update')
+        .limit(1);
+
+      if (!linkedPlan) return;
+
+      const closureType: RemediationClosureType = 'remediation_completed';
+      const closureReason = `أكمل الطالب جلسة العلاج المرتبطة (#${session.id}) بمتوسط ${sessionAvgScore}%.`;
+      assertValidPlanStatusClosure({
+        status: 'completed',
+        closureType,
+        postScore: validatedPostScore,
+        verificationScore: null,
+      });
+
+      await tx
+        .update(remediationPlans)
+        .set({
+          status: 'completed',
+          postScore: validatedPostScore,
+          verificationScore: null,
+          completedAt: now,
+          closureType,
+          closureReason,
+        })
+        .where(eq(remediationPlans.id, linkedPlan.id));
+
+      await tx.insert(auditLogs).values({
+        organizationId,
+        actorUserId,
+        actorRole,
+        action: 'remediation.completed_by_session',
+        resourceType: 'remediation_plan',
+        resourceId: String(linkedPlan.id),
+        metadataJson: {
+          sessionId: session.id,
+          postScore: validatedPostScore,
+          sessionAvgScore,
+          closureType,
+        },
+        ipAddress: ipAddress ?? null,
+      });
+    });
   } else if (
-    !evaluation.isCorrect &&
+    // 9b. Explicit Independent Verification: ONLY update when session.remediationPlanId is explicitly set
+    isCompleted &&
+    sessionType === 'verification' &&
+    verificationPassed === true &&
+    session.remediationPlanId !== null
+  ) {
+    const validatedVerificationScore = parseValidatedScore(sessionAvgScore, 'verificationScore');
+    await db.transaction(async (tx) => {
+      const [linkedPlan] = await tx
+        .select()
+        .from(remediationPlans)
+        .where(
+          and(
+            eq(remediationPlans.id, session.remediationPlanId!),
+            eq(remediationPlans.organizationId, organizationId),
+            eq(remediationPlans.studentId, studentId),
+            eq(remediationPlans.skillId, skill.id)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!linkedPlan || linkedPlan.status === 'dismissed') return;
+
+      if (linkedPlan.status === 'completed' && linkedPlan.postScore !== null) {
+        const closureType: RemediationClosureType = 'remediation_and_verified';
+        const closureReason = `اجتاز الطالب جلسة التحقق المستقل (#${session.id}) بمتوسط ${sessionAvgScore}% مع الحفاظ على القياس البعدي للعلاج.`;
+        assertValidPlanStatusClosure({
+          status: 'completed',
+          closureType,
+          postScore: linkedPlan.postScore,
+          verificationScore: validatedVerificationScore,
+        });
+
+        await tx
+          .update(remediationPlans)
+          .set({
+            verificationScore: validatedVerificationScore,
+            verifiedAt: now,
+            closureType,
+            closureReason,
+          })
+          .where(eq(remediationPlans.id, linkedPlan.id));
+
+        await tx.insert(auditLogs).values({
+          organizationId,
+          actorUserId,
+          actorRole,
+          action: 'remediation.verified_by_session',
+          resourceType: 'remediation_plan',
+          resourceId: String(linkedPlan.id),
+          metadataJson: {
+            sessionId: session.id,
+            postScore: linkedPlan.postScore,
+            verificationScore: validatedVerificationScore,
+            closureType,
+          },
+          ipAddress: ipAddress ?? null,
+        });
+      } else if (
+        (LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(linkedPlan.status)
+      ) {
+        const closureType: RemediationClosureType = 'independent_verification_only';
+        const closureReason = `اجتاز الطالب جلسة التحقق المستقل (#${session.id}) بمتوسط ${sessionAvgScore}% دون جلسة علاجية مكتملة مسبقًا.`;
+        assertValidPlanStatusClosure({
+          status: 'completed',
+          closureType,
+          postScore: null,
+          verificationScore: validatedVerificationScore,
+        });
+
+        await tx
+          .update(remediationPlans)
+          .set({
+            status: 'completed',
+            postScore: null,
+            verificationScore: validatedVerificationScore,
+            verifiedAt: now,
+            completedAt: now,
+            closureType,
+            closureReason,
+          })
+          .where(eq(remediationPlans.id, linkedPlan.id));
+
+        await tx.insert(auditLogs).values({
+          organizationId,
+          actorUserId,
+          actorRole,
+          action: 'remediation.verified_by_session',
+          resourceType: 'remediation_plan',
+          resourceId: String(linkedPlan.id),
+          metadataJson: {
+            sessionId: session.id,
+            postScore: null,
+            verificationScore: validatedVerificationScore,
+            closureType,
+          },
+          ipAddress: ipAddress ?? null,
+        });
+      }
+    });
+  } else if (
+    // 9c. Auto-trigger remediation & record preScore ONLY upon COMPLETED practice/diagnostic pre-assessment
+    isCompleted &&
+    (sessionType === 'practice' || (sessionType as string) === 'diagnostic') &&
     diagnosis.shouldTriggerRemediation &&
     diagnosis.dominantErrorType
   ) {
-    // Check if an active remediation plan already exists for this skill
-    const [existingPlan] = await db
-      .select()
-      .from(remediationPlans)
-      .where(
-        and(
-          eq(remediationPlans.organizationId, organizationId),
-          eq(remediationPlans.studentId, studentId),
-          eq(remediationPlans.skillId, skill.id),
-          inArray(remediationPlans.status, ['active', 'in_progress'])
-        )
-      )
-      .limit(1);
-
     const linkedPrereqId =
       diagnosis.recommendPrerequisiteReview && primaryPrereq ? primaryPrereq.id : null;
+    const validatedPreScore = parseValidatedScore(masteryMetrics.masteryScore, 'preScore');
 
-    if (existingPlan) {
-      await db
-        .update(remediationPlans)
-        .set({
-          triggerErrorType: diagnosis.dominantErrorType,
-          prerequisiteSkillId: linkedPrereqId ?? existingPlan.prerequisiteSkillId,
-          interventionNotes: diagnosis.guidanceAr ?? existingPlan.interventionNotes,
-        })
-        .where(eq(remediationPlans.id, existingPlan.id));
-
-      remediationTriggered = {
-        id: existingPlan.id,
+    const insertedPlans = await db
+      .insert(remediationPlans)
+      .values({
+        organizationId,
+        studentId,
+        skillId: skill.id,
+        planType: 'remediation',
+        prerequisiteSkillId: linkedPrereqId,
         triggerErrorType: diagnosis.dominantErrorType,
-        guidanceAr:
-          diagnosis.guidanceAr ||
-          'تم تحديث خطتك العلاجية الموجهة لدعم هذه المهارة بخطوات ميسرة.',
-        prerequisiteSkill: linkedPrereqId && primaryPrereq ? primaryPrereq : null,
-      };
-    } else {
-      const [insertedPlan] = await db
-        .insert(remediationPlans)
-        .values({
-          organizationId,
-          studentId,
+        status: 'active',
+        interventionNotes: diagnosis.guidanceAr,
+        preScore: validatedPreScore,
+        preScoreSource: validatedPreScore !== null ? 'practice_completed' : 'none',
+        preScoreLockedAt: validatedPreScore !== null ? now : null,
+        closureType: null,
+        closureReason: null,
+      })
+      .onConflictDoNothing()
+      .returning();
+
+    if (insertedPlans.length > 0) {
+      const insertedPlan = insertedPlans[0];
+      await db.insert(auditLogs).values({
+        organizationId,
+        actorUserId,
+        actorRole,
+        action: 'remediation.auto_created',
+        resourceType: 'remediation_plan',
+        resourceId: String(insertedPlan.id),
+        metadataJson: {
+          sessionId: session.id,
           skillId: skill.id,
-          prerequisiteSkillId: linkedPrereqId,
-          triggerErrorType: diagnosis.dominantErrorType,
-          status: 'active',
-          interventionNotes: diagnosis.guidanceAr,
-          preScore: String(masteryMetrics.masteryScore),
-        })
-        .returning();
+          triggerErrorType: insertedPlan.triggerErrorType,
+          preScore: validatedPreScore,
+        },
+        ipAddress: ipAddress ?? null,
+      });
 
       remediationTriggered = {
         id: insertedPlan.id,
@@ -1326,6 +1571,52 @@ export async function submitSessionAnswer(params: {
           'أنشأ النظام خطة تأسيسية قصيرة لمعالجة هذا النمط من الأخطاء بسهولة.',
         prerequisiteSkill: linkedPrereqId && primaryPrereq ? primaryPrereq : null,
       };
+    } else {
+      const [existingPlan] = await db
+        .select()
+        .from(remediationPlans)
+        .where(
+          and(
+            eq(remediationPlans.organizationId, organizationId),
+            eq(remediationPlans.studentId, studentId),
+            eq(remediationPlans.skillId, skill.id),
+            eq(remediationPlans.planType, 'remediation'),
+            inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
+          )
+        )
+        .limit(1);
+
+      if (existingPlan) {
+        const updateFields: Partial<typeof remediationPlans.$inferInsert> = {
+          triggerErrorType: diagnosis.dominantErrorType,
+          prerequisiteSkillId: linkedPrereqId ?? existingPlan.prerequisiteSkillId,
+          interventionNotes: diagnosis.guidanceAr ?? existingPlan.interventionNotes,
+        };
+        // Never overwrite locked preScore; only populate if previously absent and unlocked
+        if (
+          existingPlan.preScore === null &&
+          existingPlan.preScoreLockedAt === null &&
+          validatedPreScore !== null
+        ) {
+          updateFields.preScore = validatedPreScore;
+          updateFields.preScoreSource = 'practice_completed';
+          updateFields.preScoreLockedAt = now;
+        }
+
+        await db
+          .update(remediationPlans)
+          .set(updateFields)
+          .where(eq(remediationPlans.id, existingPlan.id));
+
+        remediationTriggered = {
+          id: existingPlan.id,
+          triggerErrorType: diagnosis.dominantErrorType,
+          guidanceAr:
+            diagnosis.guidanceAr ||
+            'تم تحديث خطتك العلاجية الموجهة لدعم هذه المهارة بخطوات ميسرة.',
+          prerequisiteSkill: linkedPrereqId && primaryPrereq ? primaryPrereq : null,
+        };
+      }
     }
   }
 
@@ -1500,6 +1791,7 @@ export async function submitSessionAnswer(params: {
       organizationId: session.organizationId,
       studentId: session.studentId,
       skillId: session.skillId,
+      remediationPlanId: session.remediationPlanId ?? null,
       skillCode: skill.skillCode,
       skillTitle: skill.title,
       subjectNameAr,

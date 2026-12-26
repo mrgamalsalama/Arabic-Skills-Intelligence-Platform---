@@ -44,12 +44,12 @@ export const TRACK_LABELS: Record<TrackType, { labelAr: string; shortAr: string 
     shortAr: 'المهارات المصغرة',
   },
   linguistic_foundations: {
-    labelAr: 'مسار بناء الملكات اللغوية',
-    shortAr: 'بناء الملكات',
+    labelAr: 'بناء الملكات اللغوية (شبيهات المتون)',
+    shortAr: 'بناء الملكات (شبيهات المتون)',
   },
   graded_grammar: {
-    labelAr: 'مسار النحو المتدرج',
-    shortAr: 'النحو المتدرج',
+    labelAr: 'النحو المتدرّج (3 مستويات: تأسيسي، متوسط، متقدم)',
+    shortAr: 'النحو المتدرّج (3 مستويات)',
   },
 };
 

@@ -1,6 +1,8 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -9,6 +11,7 @@ import {
   serial,
   text,
   timestamp,
+  unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
@@ -364,6 +367,10 @@ export const learningSessions = pgTable(
     skillId: integer('skill_id')
       .notNull()
       .references(() => skills.id, { onDelete: 'cascade' }),
+    remediationPlanId: integer('remediation_plan_id').references(
+      (): AnyPgColumn => remediationPlans.id,
+      { onDelete: 'set null' }
+    ),
     sessionType: text('session_type').notNull().default('practice'), // practice | remediation | verification | enrichment
     status: text('status').notNull().default('active'), // active | completed | abandoned
     currentDifficulty: integer('current_difficulty').notNull().default(2),
@@ -374,6 +381,7 @@ export const learningSessions = pgTable(
   (table) => [
     index('idx_learning_sessions_org_student').on(table.organizationId, table.studentId),
     index('idx_learning_sessions_skill').on(table.skillId),
+    index('idx_learning_sessions_remediation_plan').on(table.remediationPlanId),
   ]
 );
 
@@ -471,16 +479,61 @@ export const remediationPlans = pgTable(
     assignedByUserId: integer('assigned_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
-    status: text('status').notNull().default('active'), // active | in_progress | completed | dismissed
+    planType: text('plan_type').notNull().default('remediation'), // remediation | reinforcement | enrichment
+    interventionBatchId: integer('intervention_batch_id').references(
+      (): AnyPgColumn => interventionBatches.id,
+      { onDelete: 'set null' }
+    ),
+    status: text('status').notNull().default('active'), // active | in_progress | completed | dismissed (legacy read-only: pending)
     interventionNotes: text('intervention_notes'),
     preScore: numeric('pre_score', { precision: 5, scale: 2 }),
+    preScoreSource: text('pre_score_source'),
+    preScoreLockedAt: timestamp('pre_score_locked_at', { withTimezone: true }),
     postScore: numeric('post_score', { precision: 5, scale: 2 }),
+    verificationScore: numeric('verification_score', { precision: 5, scale: 2 }),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    closureType: text('closure_type'), // remediation_completed | remediation_and_verified | independent_verification_only | manual_teacher_completed | dismissed_by_staff
+    closureReason: text('closure_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
   },
   (table) => [
     index('idx_remediation_org_student').on(table.organizationId, table.studentId),
     index('idx_remediation_status').on(table.organizationId, table.status),
+    index('idx_remediation_batch').on(table.interventionBatchId),
+    unique('uq_remediation_plans_scope').on(
+      table.id,
+      table.organizationId,
+      table.studentId,
+      table.skillId
+    ),
+    uniqueIndex('uq_remediation_open_org_student_skill_type')
+      .on(table.organizationId, table.studentId, table.skillId, table.planType)
+      .where(sql`${table.status} IN ('active', 'in_progress', 'pending')`),
+    check(
+      'chk_remediation_plan_type',
+      sql`${table.planType} IN ('remediation', 'reinforcement', 'enrichment')`
+    ),
+    check(
+      'chk_remediation_status_allowed',
+      sql`${table.status} IN ('active', 'in_progress', 'pending', 'completed', 'dismissed')`
+    ),
+    check(
+      'chk_remediation_pre_score_range',
+      sql`${table.preScore} IS NULL OR (${table.preScore} >= 0 AND ${table.preScore} <= 100)`
+    ),
+    check(
+      'chk_remediation_post_score_range',
+      sql`${table.postScore} IS NULL OR (${table.postScore} >= 0 AND ${table.postScore} <= 100)`
+    ),
+    check(
+      'chk_remediation_verification_score_range',
+      sql`${table.verificationScore} IS NULL OR (${table.verificationScore} >= 0 AND ${table.verificationScore} <= 100)`
+    ),
+    check(
+      'chk_remediation_status_closure_consistency',
+      sql`(${table.status} IN ('active', 'in_progress', 'pending') AND ${table.closureType} IS NULL) OR (${table.status} = 'completed' AND ${table.closureType} = 'remediation_completed' AND ${table.postScore} IS NOT NULL AND ${table.verificationScore} IS NULL) OR (${table.status} = 'completed' AND ${table.closureType} = 'remediation_and_verified' AND ${table.postScore} IS NOT NULL AND ${table.verificationScore} IS NOT NULL) OR (${table.status} = 'completed' AND ${table.closureType} = 'independent_verification_only' AND ${table.postScore} IS NULL AND ${table.verificationScore} IS NOT NULL) OR (${table.status} = 'completed' AND ${table.closureType} = 'manual_teacher_completed') OR (${table.status} = 'dismissed' AND ${table.closureType} = 'dismissed_by_staff')`
+    ),
   ]
 );
 
@@ -506,11 +559,16 @@ export const assignments = pgTable(
     targetMasteryScore: integer('target_mastery_score').notNull().default(85),
     dueAt: timestamp('due_at', { withTimezone: true }),
     status: text('status').notNull().default('active'), // draft | active | closed
+    dispatchIdempotencyKey: text('dispatch_idempotency_key'),
+    dispatchRequestFingerprint: text('dispatch_request_fingerprint'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index('idx_assignments_org_classroom').on(table.organizationId, table.classroomId),
     index('idx_assignments_teacher').on(table.teacherId),
+    uniqueIndex('uq_assignments_org_dispatch_idempotency')
+      .on(table.organizationId, table.dispatchIdempotencyKey)
+      .where(sql`${table.dispatchIdempotencyKey} IS NOT NULL`),
   ]
 );
 
@@ -854,11 +912,16 @@ export const interventionBatches = pgTable(
       .default([]),
     remediationPlansCreated: integer('remediation_plans_created').notNull().default(0),
     assignmentsCreated: integer('assignments_created').notNull().default(0),
+    dispatchIdempotencyKey: text('dispatch_idempotency_key'),
+    dispatchRequestFingerprint: text('dispatch_request_fingerprint'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     index('idx_intervention_batches_org').on(table.organizationId, table.createdAt),
     index('idx_intervention_batches_classroom').on(table.classroomId),
+    uniqueIndex('uq_intervention_batches_org_idempotency')
+      .on(table.organizationId, table.dispatchIdempotencyKey)
+      .where(sql`${table.dispatchIdempotencyKey} IS NOT NULL`),
   ]
 );
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   extractClientIp,
   requireAuth,
+  resolveVerifiedOrgContext,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -56,7 +57,12 @@ const submitMorphologySchema = z.object({
 
 stage3Router.get('/morphology/exercises', requireAuth, async (req: AuthRequest, res) => {
   try {
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
     const data = await listMorphologyCatalogForStudent({
+      organizationId: orgRes.context.organizationId,
       studentId: req.authUser!.id,
     });
     return res.json(data);

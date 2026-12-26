@@ -904,7 +904,7 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           >
             <div>
               <div className="font-display font-semibold text-slate-900 mb-1">
-                ١. مسار المهارات المصغرة والتدريب المستمر
+                1. مسار المهارات المصغرة والتدريب المستمر
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 تدريب تكيفي دقيق على مهارات قابلة للقياس مع تحقق مستقل من الإتقان وتوجيه علاجي
@@ -924,11 +924,11 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           >
             <div>
               <div className="font-display font-semibold text-slate-900 mb-1">
-                ٢. مسار بناء الملكات اللغوية
+                2. بناء الملكات اللغوية (شبيهات المتون)
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                مقررات منظمة ذات طبيعة تأسيسية وتراكمية محكمة البناء والتدرج، مرتبطة برموز المهارات
-                دون الخلط معها.
+                مقررات منظمة بأسلوب شبيهات المتون ذات طبيعة تأسيسية وتراكمية محكمة البناء والتدرج،
+                مرتبطة برموز المهارات دون الخلط معها.
               </p>
             </div>
             <div className="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] font-medium text-[#0F5C5C] flex items-center justify-between">
@@ -944,10 +944,10 @@ export function OverviewView({ onNavigate, onOpenOnboarding }: OverviewViewProps
           >
             <div>
               <div className="font-display font-semibold text-slate-900 mb-1">
-                ٣. مسار النحو المتدرج (٣ مستويات)
+                3. النحو المتدرّج (3 مستويات: تأسيسي، متوسط، متقدم)
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                بناء نحوي متدرج عبر ثلاثة مستويات منضبطة: تأسيسي، ومتوسط، ومتقدم، قابل للربط
+                بناء نحوي متدرّج عبر 3 مستويات منضبطة: تأسيسي، متوسط، متقدم، قابل للربط
                 بالمتطلبات السابقة.
               </p>
             </div>

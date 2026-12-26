@@ -71,7 +71,42 @@ export interface AdaptiveResponseSignal {
   sessionType: SessionType | string;
   responseTimeMs?: number | null;
   expectedTimeSec?: number | null;
+  sessionId?: number | string | null;
+  createdAt?: Date | string | null;
 }
+
+/**
+ * Calibrated confidence-level parameters (Bundle 2):
+ * Prevents overstating mastery confidence from a single sitting.
+ *
+ * Raw score (0..100) = round(
+ *   0.30 * min(1, attempts / minAttempts)
+ * + 0.20 * min(1, distinctQuestionTypes / minQuestionTypes)
+ * + 0.15 * unassistedCorrectRate (correct && hintsUsedCount === 0)
+ * + 0.20 * min(1, distinctSessions / 2)
+ * + 0.15 * temporalSpreadFactor (0 if <4h or unknown, 0.5 if >=4h, 1.0 if >=24h)
+ * ) * 100
+ *
+ * Caps (when independent verification has NOT yet been passed):
+ * - Single session (distinctSessions <= 1): capped at 75%
+ * - Multiple sessions within <24 hours: capped at 85%
+ * - >= 2 sessions spanning >= 24 hours OR passing independent verification: eligible up to 100%
+ */
+export const CONFIDENCE_LEVEL_CALIBRATION = {
+  SINGLE_SESSION_CAP: 75,
+  SAME_DAY_MULTI_SESSION_CAP: 85,
+  MIN_SESSIONS_FOR_FULL_SPREAD: 2,
+  PARTIAL_TEMPORAL_SPREAD_HOURS: 4,
+  FULL_TEMPORAL_SPREAD_HOURS: 24,
+  VERIFICATION_PASS_BOOST: 15,
+  WEIGHTS: {
+    attemptCoverage: 0.3,
+    diversityCoverage: 0.2,
+    unassistedRate: 0.15,
+    sessionSpread: 0.2,
+    temporalSpread: 0.15,
+  },
+} as const;
 
 export interface AdaptiveDifficultyResult {
   nextDifficulty: number;
@@ -309,17 +344,88 @@ export function calculateSkillMasteryMetrics(params: {
   const masteryScore =
     weightedTotal > 0 ? Math.round((weightedEarned / weightedTotal) * 100) : 0;
 
-  // Confidence level combines sample depth, question-type diversity, and unassisted consistency
+  // Calibrated Confidence Level:
+  // Combines attempt depth (30%), question-type diversity (20%), unassisted correctness (15%),
+  // multi-session spread (20%), and temporal separation >= 4h/24h (15%), with strict
+  // anti-inflation caps (<= 75% from a single session, <= 85% within < 24h without verification).
   const attemptCoverage = Math.min(1, attemptsCount / Math.max(1, criteria.minAttempts));
   const diversityCoverage = Math.min(
     1,
     distinctQuestionTypes / Math.max(1, criteria.minQuestionTypes)
   );
   const unassistedRate =
-    recent.filter((r) => r.hintsUsedCount === 0).length / Math.max(1, recent.length);
-  const confidenceLevel = Math.round(
-    (attemptCoverage * 0.5 + diversityCoverage * 0.3 + unassistedRate * 0.2) * 100
+    recent.filter((r) => r.isCorrect && r.hintsUsedCount === 0).length /
+    Math.max(1, recent.length);
+
+  const explicitSessionIds = new Set<string>();
+  for (const r of responses) {
+    if (r.sessionId !== undefined && r.sessionId !== null && String(r.sessionId).trim() !== '') {
+      explicitSessionIds.add(String(r.sessionId));
+    }
+  }
+  const distinctSessionTypes = new Set(
+    responses.map((r) => String(r.sessionType || 'practice')).filter(Boolean)
   );
+  const distinctSessionsCount =
+    explicitSessionIds.size > 0
+      ? explicitSessionIds.size
+      : distinctSessionTypes.size > 1
+      ? distinctSessionTypes.size
+      : 1;
+
+  const sessionSpread = Math.min(
+    1,
+    distinctSessionsCount / CONFIDENCE_LEVEL_CALIBRATION.MIN_SESSIONS_FOR_FULL_SPREAD
+  );
+
+  const timestampsMs = responses
+    .map((r) => {
+      if (!r.createdAt) return null;
+      const ms = r.createdAt instanceof Date ? r.createdAt.getTime() : Date.parse(r.createdAt);
+      return Number.isFinite(ms) ? ms : null;
+    })
+    .filter((ms): ms is number => ms !== null);
+
+  let spanHours = 0;
+  if (timestampsMs.length >= 2) {
+    const minTs = Math.min(...timestampsMs);
+    const maxTs = Math.max(...timestampsMs);
+    spanHours = Math.max(0, (maxTs - minTs) / 3_600_000);
+  }
+
+  const temporalSpread =
+    spanHours >= CONFIDENCE_LEVEL_CALIBRATION.FULL_TEMPORAL_SPREAD_HOURS
+      ? 1
+      : spanHours >= CONFIDENCE_LEVEL_CALIBRATION.PARTIAL_TEMPORAL_SPREAD_HOURS
+      ? 0.5
+      : 0;
+
+  const w = CONFIDENCE_LEVEL_CALIBRATION.WEIGHTS;
+  const rawConfidence = Math.round(
+    (attemptCoverage * w.attemptCoverage +
+      diversityCoverage * w.diversityCoverage +
+      unassistedRate * w.unassistedRate +
+      sessionSpread * w.sessionSpread +
+      temporalSpread * w.temporalSpread) *
+      100
+  );
+
+  let confidenceLevel: number;
+  if (verificationSessionPassed) {
+    confidenceLevel = Math.min(
+      100,
+      rawConfidence + CONFIDENCE_LEVEL_CALIBRATION.VERIFICATION_PASS_BOOST
+    );
+  } else if (distinctSessionsCount <= 1) {
+    confidenceLevel = Math.min(CONFIDENCE_LEVEL_CALIBRATION.SINGLE_SESSION_CAP, rawConfidence);
+  } else if (spanHours < CONFIDENCE_LEVEL_CALIBRATION.FULL_TEMPORAL_SPREAD_HOURS) {
+    confidenceLevel = Math.min(
+      CONFIDENCE_LEVEL_CALIBRATION.SAME_DAY_MULTI_SESSION_CAP,
+      rawConfidence
+    );
+  } else {
+    confidenceLevel = Math.min(100, rawConfidence);
+  }
 
   // Determine mastery status
   let verificationStatus: MasteryStatus = 'in_progress';
@@ -345,9 +451,10 @@ export function calculateSkillMasteryMetrics(params: {
     verificationStatus = 'in_progress';
   }
 
+  // Align verified initial review cadence with SPACED_REPETITION_STAGES [3, 10, 30, 60]
   const nextReviewDays =
     verificationStatus === 'verified'
-      ? 14
+      ? 3
       : verificationStatus === 'candidate'
       ? 1
       : verificationStatus === 'foundation_needed'

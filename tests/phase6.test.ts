@@ -99,10 +99,22 @@ test('Phase 6 Parent Home Support Tips: generates encouraging non-punitive Arabi
 
 test('Phase 6 Remediation Effectiveness: accurately calculates pre/post mastery delta and completion rate', () => {
   const metrics = computeRemediationEffectiveness([
-    { status: 'completed', preScore: 45, postScore: 85, currentMasteryScore: 88 },
-    { status: 'completed', preScore: 55, postScore: 75, currentMasteryScore: 75 },
-    { status: 'active', preScore: 50, postScore: null, currentMasteryScore: 60 },
-    { status: 'dismissed', preScore: null, postScore: null, currentMasteryScore: 70 },
+    {
+      status: 'completed',
+      closureType: 'remediation_completed',
+      hasCompletedRemediationSession: true,
+      preScore: 45,
+      postScore: 85,
+    },
+    {
+      status: 'completed',
+      closureType: 'remediation_completed',
+      hasCompletedRemediationSession: true,
+      preScore: 55,
+      postScore: 75,
+    },
+    { status: 'active', preScore: 50, postScore: null },
+    { status: 'dismissed', closureType: 'dismissed_by_staff', preScore: null, postScore: null },
   ]);
 
   assert.equal(metrics.totalPlans, 4);
@@ -111,13 +123,15 @@ test('Phase 6 Remediation Effectiveness: accurately calculates pre/post mastery 
   assert.equal(metrics.dismissedPlans, 1);
   // 2 completed out of 3 actionable (non-dismissed) = 67%
   assert.equal(metrics.completionRate, 67);
-  // Pre scores: 45, 55, 50 => avg 50
+  // Evaluated completed remediation plans only (active plan excluded from impact averages):
+  assert.equal(metrics.evaluatedRemediationPlansCount, 2);
+  // Pre scores of P_gain: 45, 55 => avg 50
   assert.equal(metrics.averagePreScore, 50);
-  // Post/current scores: 85, 75, 60 => avg 73.3
-  assert.equal(metrics.averagePostScore, 73.3);
-  // Deltas: +40, +20, +10 => avg +23.3
-  assert.equal(metrics.averageMasteryGain, 23.3);
-  assert.equal(metrics.improvedPlansCount, 3);
+  // Post scores of P_rem: 85, 75 => avg 80
+  assert.equal(metrics.averagePostScore, 80);
+  // Deltas of P_gain: +40, +20 => avg +30
+  assert.equal(metrics.averageMasteryGain, 30);
+  assert.equal(metrics.improvedPlansCount, 2);
 });
 
 test('Phase 6 Domain Report Summaries & Grade Band Filter: aggregates 8-domain metrics accurately', () => {
@@ -217,9 +231,20 @@ test('Phase 6 CSV Export: neutralizes formula injection payloads and preserves A
       completedPlans: 2,
       dismissedPlans: 0,
       completionRate: 67,
+      evaluatedRemediationPlansCount: 2,
+      remediationCompletedMissingPostScoreCount: 0,
+      remediationCompletedWithoutSessionCount: 0,
+      independentVerificationOnlyCount: 0,
+      manualTeacherCompletedCount: 0,
+      legacyUnclassifiedCompletedCount: 0,
+      remediationGainSampleCount: 2,
+      verifiedAfterRemediationCount: 0,
+      verificationGainSampleCount: 0,
       averagePreScore: 48,
       averagePostScore: 79,
       averageMasteryGain: 31,
+      averageVerificationScore: null,
+      averageVerificationGain: null,
       improvedPlansCount: 2,
     },
     topErrorPatterns: [],

@@ -112,6 +112,7 @@ import type {
   SkillsDomainSummaryDto,
   SkillsGraphResponseDto,
   SkillSummaryDto,
+  StudentHolisticImpactDto,
   SubjectDto,
   TeacherDashboardDto,
   TeacherRemediationPlanDto,
@@ -685,6 +686,7 @@ export const apiClient = {
     organizationId?: number | null;
     skillId: number;
     sessionType: SessionType;
+    remediationPlanId?: number | null;
   }) =>
     apiRequest<{
       session: PracticeSessionStateDto;
@@ -702,6 +704,7 @@ export const apiClient = {
         organizationId: input.organizationId ?? undefined,
         skillId: input.skillId,
         sessionType: input.sessionType,
+        remediationPlanId: input.remediationPlanId ?? undefined,
       }),
     }),
 
@@ -890,6 +893,11 @@ export const apiClient = {
       `/api/organizations/${orgId}/reports/executive${qs}`
     );
   },
+
+  getStudentHolisticImpact: (orgId: number, studentId: number) =>
+    apiRequest<{ impact: StudentHolisticImpactDto }>(
+      `/api/organizations/${orgId}/students/${studentId}/holistic-impact`
+    ),
 
   // Phase 8: Cumulative Educational Tracks & Commercial Subscriptions APIs
   getTracksOverview: (organizationId?: number | null) => {
@@ -1226,6 +1234,7 @@ export const apiClient = {
       batchTitle: string;
       dueAt?: string | null;
       createAssignments: boolean;
+      idempotencyKey?: string;
       groups: Array<{
         groupNameAr: string;
         groupType: InterventionGroupType;
@@ -1241,9 +1250,13 @@ export const apiClient = {
       batch: InterventionBatchHistoryClientDto;
       remediationPlansCreated: number;
       assignmentsCreated: number;
+      idempotentReplay?: boolean;
     }>(`/api/organizations/${orgId}/teacher/differentiated-groups/dispatch`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+      }),
     }),
 
   listExamBlueprints: (orgId: number, classroomId?: number | null) => {
@@ -1340,13 +1353,17 @@ export const apiClient = {
 
   answerAdaptiveDiagnostic: (
     sessionId: number,
-    submittedAnswer: Record<string, unknown>
+    submittedAnswer: Record<string, unknown>,
+    organizationId?: number | null
   ) =>
     apiRequest<AdaptiveDiagnosticAnswerClientDto>(
       `/api/stage1/adaptive-diagnostics/${sessionId}/answer`,
       {
         method: 'POST',
-        body: JSON.stringify({ submittedAnswer }),
+        body: JSON.stringify({
+          submittedAnswer,
+          organizationId: organizationId ?? undefined,
+        }),
       }
     ),
 
@@ -1528,10 +1545,12 @@ export const apiClient = {
       body: JSON.stringify({ organizationId: organizationId ?? undefined }),
     }),
 
-  listMyWritingSubmissions: () =>
-    apiRequest<{ submissions: WritingSubmissionClientDto[] }>(
-      '/api/stage2/writing/submissions/mine'
-    ),
+  listMyWritingSubmissions: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<{ submissions: WritingSubmissionClientDto[] }>(
+      `/api/stage2/writing/submissions/mine${qs}`
+    );
+  },
 
   listWritingReviewQueue: (
     organizationId: number,
@@ -1594,8 +1613,10 @@ export const apiClient = {
     ),
 
   // Stage 3: Arabic Morphology & Root Explorer Lab + Early Warning Radar
-  listMorphologyExercises: () =>
-    apiRequest<MorphologyCatalogResponseDto>('/api/stage3/morphology/exercises'),
+  listMorphologyExercises: (organizationId?: number | null) => {
+    const qs = organizationId ? `?organizationId=${organizationId}` : '';
+    return apiRequest<MorphologyCatalogResponseDto>(`/api/stage3/morphology/exercises${qs}`);
+  },
 
   submitMorphologyAttempt: (
     exerciseId: string,
@@ -2130,6 +2151,7 @@ export const apiClient = {
       classroomId: number;
       dueAt?: string | null;
       createRemediationPlans: boolean;
+      idempotencyKey?: string;
       groups: Array<{
         tier: MasarPrescriptionTier;
         skillId: number;
@@ -2146,6 +2168,7 @@ export const apiClient = {
         assignmentsCreated: number;
         submissionsCreated: number;
         remediationPlansCreated: number;
+        idempotentReplay?: boolean;
         dispatchedGroups: Array<{
           tier: MasarPrescriptionTier;
           assignmentId: number;
@@ -2157,7 +2180,10 @@ export const apiClient = {
       };
     }>(`/api/organizations/${orgId}/masar/prescription-groups/dispatch`, {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+      }),
     }),
 
   getMasarStudentGoal: (orgId: number, attemptId: number) =>

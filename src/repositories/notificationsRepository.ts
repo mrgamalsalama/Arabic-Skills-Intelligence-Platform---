@@ -5,12 +5,15 @@ import {
   assignmentSubmissions,
   classrooms,
   enrollments,
+  interventionBatches,
   masarAttempts,
   masarCameraSnapshots,
   masarOrgConfigs,
   masarProctorSessions,
   masarStudentGoals,
   questions,
+  remediationPlans,
+  skills,
   students,
   teachers,
   userNotificationReads,
@@ -371,6 +374,7 @@ export async function getNotificationsFeedForUser(params: {
           .innerJoin(writingPrompts, eq(writingSubmissions.promptId, writingPrompts.id))
           .where(
             and(
+              eq(writingSubmissions.organizationId, organizationId),
               eq(writingSubmissions.studentId, userId),
               inArray(writingSubmissions.status, ['needs_revision', 'approved'])
             )
@@ -451,10 +455,12 @@ export async function getNotificationsFeedForUser(params: {
           )
         )
     );
+    const childStudentIds = childRows.map((c) => c.studentId);
     const childUserIds = childRows.map((c) => c.studentUserId);
     const childNameByUserId = new Map(childRows.map((c) => [c.studentUserId, c.fullName]));
+    const childNameByStudentId = new Map(childRows.map((c) => [c.studentId, c.fullName]));
 
-    if (childUserIds.length > 0) {
+    if (childUserIds.length > 0 && childStudentIds.length > 0) {
       // 4a. Masar Growth Goals awaiting parent family pledge
       const pendingPledges = await withDbRetry(() =>
         db
@@ -523,6 +529,133 @@ export async function getNotificationsFeedForUser(params: {
           targetSection: 'parent',
           createdAt: isoOrNow(m.completedAt),
           metaLabelAr: 'تقارير مسار',
+        });
+      }
+
+      // 4c. Active / In-Progress Remediation Plans issued for guardian's linked children
+      const activeRemediations = await withDbRetry(() =>
+        db
+          .select({
+            planId: remediationPlans.id,
+            studentId: remediationPlans.studentId,
+            skillId: remediationPlans.skillId,
+            planType: remediationPlans.planType,
+            status: remediationPlans.status,
+            skillTitle: skills.title,
+            interventionBatchId: remediationPlans.interventionBatchId,
+            batchTitle: interventionBatches.batchTitle,
+            createdAt: remediationPlans.createdAt,
+          })
+          .from(remediationPlans)
+          .innerJoin(skills, eq(remediationPlans.skillId, skills.id))
+          .leftJoin(
+            interventionBatches,
+            and(
+              eq(remediationPlans.interventionBatchId, interventionBatches.id),
+              eq(interventionBatches.organizationId, organizationId)
+            )
+          )
+          .where(
+            and(
+              eq(remediationPlans.organizationId, organizationId),
+              inArray(remediationPlans.studentId, childStudentIds),
+              inArray(remediationPlans.status, ['active', 'in_progress', 'pending'])
+            )
+          )
+          .orderBy(desc(remediationPlans.createdAt))
+          .limit(6)
+      );
+
+      const seenBatchStudentPairs = new Set<string>();
+      for (const rp of activeRemediations) {
+        const childName = childNameByStudentId.get(rp.studentId) ?? 'ابنك/ابنتك';
+        const planTypeLabel =
+          rp.planType === 'enrichment'
+            ? 'خطة إثرائية'
+            : rp.planType === 'reinforcement'
+            ? 'خطة تعزيزية'
+            : 'خطة علاجية';
+
+        rawItems.push({
+          key: `parent:remediation_plan:${rp.planId}`,
+          category: 'remediation_plan',
+          priority: rp.planType === 'remediation' ? 'action' : 'info',
+          titleAr: `${planTypeLabel} جديدة لـ ${childName} — ${rp.skillTitle}`,
+          bodyAr: rp.batchTitle
+            ? `أُصدرت ضمن دفعة «${rp.batchTitle}». راجع بطاقة أثر التدخل والأنشطة المنزلية المقترحة.`
+            : 'أصدر المعلم خطة دعم مستهدفة لهذه المهارة. يمكنك متابعة التقدّم والأنشطة المنزلية في بوابة ولي الأمر.',
+          targetSection: 'parent',
+          createdAt: isoOrNow(rp.createdAt),
+          metaLabelAr: planTypeLabel,
+        });
+
+        // 4d. Distinct Intervention Batch notification per (batchId, childStudentId)
+        if (rp.interventionBatchId && rp.batchTitle) {
+          const pairKey = `${rp.interventionBatchId}:${rp.studentId}`;
+          if (!seenBatchStudentPairs.has(pairKey)) {
+            seenBatchStudentPairs.add(pairKey);
+            rawItems.push({
+              key: `parent:intervention_batch:${rp.interventionBatchId}:${rp.studentId}`,
+              category: 'intervention_batch',
+              priority: 'action',
+              titleAr: `إدراج ${childName} في دفعة تدخل: ${rp.batchTitle}`,
+              bodyAr: 'خصّص المعلم حزمة دعم متمايزة لمتابعة تقدّم ابنك/ابنتك. اطّلع على تفاصيلها في بطاقة الأثر.',
+              targetSection: 'parent',
+              createdAt: isoOrNow(rp.createdAt),
+              metaLabelAr: 'دفعة تدخل',
+            });
+          }
+        }
+      }
+
+      const activeRemediatedSkillPairs = new Set(
+        activeRemediations.map((rp) => `${rp.studentId}:${rp.skillId}`)
+      );
+
+      // 4e. Open Targeted / Remedial Assignments issued for guardian's linked children
+      const openChildAssignments = await withDbRetry(() =>
+        db
+          .select({
+            subId: assignmentSubmissions.id,
+            studentId: assignmentSubmissions.studentId,
+            skillId: assignments.skillId,
+            title: assignments.title,
+            instructions: assignments.instructions,
+            dueAt: assignments.dueAt,
+            createdAt: assignments.createdAt,
+          })
+          .from(assignmentSubmissions)
+          .innerJoin(assignments, eq(assignmentSubmissions.assignmentId, assignments.id))
+          .where(
+            and(
+              eq(assignments.organizationId, organizationId),
+              inArray(assignmentSubmissions.studentId, childStudentIds),
+              inArray(assignmentSubmissions.status, ['not_started', 'in_progress']),
+              eq(assignments.status, 'active')
+            )
+          )
+          .orderBy(desc(assignments.createdAt))
+          .limit(6)
+      );
+
+      for (const a of openChildAssignments) {
+        const childName = childNameByStudentId.get(a.studentId) ?? 'ابنك/ابنتك';
+        const isRemedial =
+          activeRemediatedSkillPairs.has(`${a.studentId}:${a.skillId}`) ||
+          a.title.includes('علاجي') ||
+          a.title.includes('تدخل') ||
+          (a.instructions?.includes('علاجي') ?? false);
+        rawItems.push({
+          key: `parent:remedial_assignment:${a.subId}`,
+          category: 'assignment',
+          priority: isRemedial ? 'action' : 'info',
+          titleAr: `${isRemedial ? 'واجب علاجي جديد' : 'واجب تدريبي متاح'} لـ ${childName}: ${a.title}`,
+          bodyAr: a.dueAt
+            ? `تاريخ التسليم المستهدف: ${new Date(a.dueAt).toLocaleDateString('ar-SA')}.`
+            : 'واجب مسند لمتابعة الإتقان — يمكنك تشجيع ابنك/ابنتك على إنجازه.',
+          targetSection: 'parent',
+          createdAt: isoOrNow(a.createdAt),
+          metaLabelAr: isRemedial ? 'واجب علاجي' : 'الواجبات',
         });
       }
     }

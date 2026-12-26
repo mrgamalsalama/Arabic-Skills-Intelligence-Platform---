@@ -249,6 +249,9 @@ export const MASAR_GRADE_NORMS: Record<
   12: { fallMean: 235, winterMean: 237, springMean: 240, expectedAnnualGrowth: 4, sd: 15 },
 };
 
+export const MASAR_NORMS_DISCLAIMER_AR =
+  'المعايير الصفّية ومعدلات النمو المتوقعة في مقياس «مسار» (١٤٠–٢٦٠) هي معايير تأسيسية أولية قابلة للمعايرة الميدانية المستمرة مع تراكم بيانات التطبيق الفعلي.';
+
 export function getGradeNorm(gradeLevel: number, term: MasarTerm = 'fall') {
   const clamped = Math.max(1, Math.min(12, Math.round(gradeLevel || 4)));
   const norm = MASAR_GRADE_NORMS[clamped];

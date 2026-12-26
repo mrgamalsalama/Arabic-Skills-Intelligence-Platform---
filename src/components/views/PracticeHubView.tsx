@@ -131,7 +131,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
   }, [loadDashboard]);
 
   const handleStartSession = useCallback(
-    async (skillId: number, sessionType: SessionType) => {
+    async (skillId: number, sessionType: SessionType, remediationPlanId?: number | null) => {
       setStartingSkillId(skillId);
       setError(null);
       try {
@@ -139,6 +139,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
           organizationId: activeOrgId,
           skillId,
           sessionType,
+          remediationPlanId: remediationPlanId ?? undefined,
         });
         setActiveSessionBundle(res);
       } catch (err) {
@@ -681,7 +682,8 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                 onClick={() =>
                   void handleStartSession(
                     dashboard.recommendedAction!.skillId,
-                    dashboard.recommendedAction!.sessionType
+                    dashboard.recommendedAction!.sessionType,
+                    dashboard.recommendedAction!.remediationPlanId ?? undefined
                   )
                 }
                 className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
@@ -800,7 +802,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
                         <button
                           type="button"
                           disabled={startingSkillId !== null}
-                          onClick={() => void handleStartSession(plan.skillId, 'remediation')}
+                          onClick={() => void handleStartSession(plan.skillId, 'remediation', plan.id)}
                           className="px-3 py-1.5 text-[11px] font-semibold text-white bg-[#B45309] hover:bg-amber-800 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                         >
                           جلسة علاجية
@@ -816,6 +818,7 @@ export function PracticeHubView({ initialSkillId }: PracticeHubViewProps) {
           {/* 3. CORE CURRICULUM: INTERACTIVE 27-UNIT LADDER */}
           <SkillUnitsSection
             key={unitsRefreshKey}
+            totalPublishedSkills={dashboard.summary.totalPublishedSkills}
             onLaunchMicroSkill={(skillId, sessionType) => {
               void handleStartSession(skillId, sessionType);
             }}

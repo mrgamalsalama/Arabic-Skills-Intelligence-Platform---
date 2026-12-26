@@ -19,6 +19,10 @@ import {
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
 import {
+  assertMandatoryIdempotencyKey,
+  DomainValidationError,
+} from '../shared/remediationValidation.ts';
+import {
   applyProctorDecisionOnAttempt,
   completeMasarPreflightAndStart,
   consumeMasarItemAudioPlay,
@@ -198,6 +202,12 @@ async function verifyTeacherOwnsAttemptSessionOrAdmin(params: {
 }
 
 function sendKnownMasarError(res: Parameters<Parameters<typeof masarOrgRouter.get>[1]>[1], error: unknown) {
+  if (error instanceof DomainValidationError) {
+    return res.status(error.statusCode).json({
+      error: error.message,
+      code: error.code,
+    });
+  }
   const raw = error instanceof Error ? error.message : 'حدث خطأ غير متوقع في نظام اختبارات مسار.';
   const prefixed: Array<[string, number]> = [
     ['PLATFORM_LOCKED:', 403],
@@ -343,6 +353,7 @@ const dispatchPrescriptionGroupsSchema = z.object({
   classroomId: z.number().int().positive('يرجى تحديد الفصل الدراسي.'),
   dueAt: z.string().trim().max(64).nullable().optional(),
   createRemediationPlans: z.boolean().default(true),
+  idempotencyKey: z.string().trim().optional(),
   groups: z
     .array(
       z.object({
@@ -1584,11 +1595,22 @@ masarOrgRouter.post(
         });
       }
 
+      const headerKey =
+        typeof req.headers['idempotency-key'] === 'string'
+          ? req.headers['idempotency-key']
+          : typeof req.headers['x-idempotency-key'] === 'string'
+            ? req.headers['x-idempotency-key']
+            : undefined;
+      const idempotencyKey = assertMandatoryIdempotencyKey(
+        parsed.data.idempotencyKey ?? headerKey
+      );
+
       const result = await dispatchMasarPrescriptionGroups({
         organizationId: req.tenant!.organizationId,
         classroomId: parsed.data.classroomId,
         dueAt: parsed.data.dueAt,
         createRemediationPlans: parsed.data.createRemediationPlans,
+        idempotencyKey,
         groups: parsed.data.groups.map((g) => ({
           ...g,
           tier: g.tier as MasarPrescriptionTier,
@@ -1597,7 +1619,7 @@ masarOrgRouter.post(
         actorRole: role,
         ipAddress: extractClientIp(req),
       });
-      return res.status(201).json({ result });
+      return res.status(result.idempotentReplay ? 200 : 201).json({ result });
     } catch (error: unknown) {
       return sendKnownMasarError(res, error);
     }

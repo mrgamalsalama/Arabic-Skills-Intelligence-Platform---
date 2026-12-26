@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { db, withDbRetry } from '../db/index.ts';
 import {
   assignments,
@@ -6,20 +6,33 @@ import {
   classrooms,
   diagnosticAssessments,
   enrollments,
+  interventionBatches,
+  learningSessions,
   masteryCertificates,
+  oralFluencyAttempts,
   organizations,
+  parentHomeActivityLogs,
   questions,
   remediationPlans,
   skillPrerequisites,
   skills,
+  spacedRepetitionReviews,
   studentResponses,
   students,
   studentSkillMastery,
   subjects,
   teachers,
   users,
+  writingPrompts,
+  writingSubmissions,
 } from '../db/schema.ts';
 import type { UserRole } from '../shared/rbac.ts';
+import {
+  LEGACY_OPEN_REMEDIATION_STATUSES,
+  type ReadableRemediationStatus,
+  type RemediationClosureType,
+  type RemediationPlanType,
+} from '../shared/remediationValidation.ts';
 import {
   canViewParentChild,
   computeDomainReportSummaries,
@@ -28,13 +41,35 @@ import {
   matchesGradeBand,
   type GradeBandFilter,
 } from '../shared/reportsAnalytics.ts';
+import {
+  ORF_BENCHMARK_DISCLAIMER_AR,
+  ORF_BENCHMARK_STATUS_META,
+  ORF_STAGE_BENCHMARKS,
+  type OralFluencyAttemptDto,
+  type OralFluencyBenchmarkStatus,
+  type OralFluencyGradeBand,
+} from '../shared/oralFluency.ts';
+import {
+  buildLongitudinalWritingPortfolio,
+  type WritingPortfolioSubmissionInput,
+} from '../shared/writingPortfolio.ts';
+import { computeIsoWeekKey } from '../shared/parentHomeActivities.ts';
+import { SPACED_REPETITION_STAGES } from '../shared/competitiveFeatures.ts';
+import {
+  assertValidOrganizationId,
+  resolveStudentIdentityByProfileId,
+} from './studentIdentity.ts';
 import type {
   ExecutiveClassroomMetricDto,
   ExecutiveReportDto,
+  IndividualInterventionImpactCardDto,
   ParentChildAssignmentDto,
   ParentChildSkillSnapshotDto,
   ParentChildSummaryDto,
   ParentPortalDashboardDto,
+  StudentHolisticImpactDto,
+  StudentHomeActivityLogSummaryDto,
+  StudentSpacedReviewItemDto,
   TeacherErrorPatternStatDto,
 } from '../shared/types.ts';
 
@@ -223,12 +258,18 @@ export async function getParentPortalDashboard(params: {
           .orderBy(desc(studentSkillMastery.updatedAt)),
         db
           .select({
+            id: skillPrerequisites.id,
             skillId: skillPrerequisites.skillId,
+            strength: skillPrerequisites.strength,
+            prerequisiteSkillId: skillPrerequisites.prerequisiteSkillId,
             prerequisiteTitle: skills.title,
           })
           .from(skillPrerequisites)
           .innerJoin(skills, eq(skillPrerequisites.prerequisiteSkillId, skills.id))
-          .where(eq(skillPrerequisites.strength, 'required')),
+          .orderBy(
+            sql`CASE WHEN ${skillPrerequisites.strength} = 'required' THEN 0 ELSE 1 END`,
+            asc(skillPrerequisites.id)
+          ),
         db
           .select()
           .from(remediationPlans)
@@ -287,12 +328,37 @@ export async function getParentPortalDashboard(params: {
     );
 
     const guardianNameById = new Map(guardianRows.map((g) => [g.id, g.fullName]));
+
+    // Priority 2 & 3: skill_prerequisites ordered with `required` first, then `recommended`
     const prereqTitleBySkillId = new Map<number, string>();
     for (const p of prereqRows) {
       if (!prereqTitleBySkillId.has(p.skillId)) {
         prereqTitleBySkillId.set(p.skillId, p.prerequisiteTitle);
       }
     }
+
+    // Priority 1: open remediation_plans.prerequisite_skill_id titles
+    const planPrereqSkillIds = Array.from(
+      new Set(
+        remediationRows
+          .filter(
+            (r) =>
+              (LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(r.status) &&
+              r.prerequisiteSkillId !== null
+          )
+          .map((r) => r.prerequisiteSkillId!)
+      )
+    );
+    const planPrereqSkillRows =
+      planPrereqSkillIds.length > 0
+        ? await withDbRetry(() =>
+            db
+              .select({ id: skills.id, title: skills.title })
+              .from(skills)
+              .where(inArray(skills.id, planPrereqSkillIds))
+          )
+        : [];
+    const skillTitleById = new Map(planPrereqSkillRows.map((s) => [s.id, s.title]));
 
     const nowMs = Date.now();
 
@@ -304,8 +370,18 @@ export async function getParentPortalDashboard(params: {
       const childMastery = masteryRows.filter((m) => m.mastery.studentId === student.id);
       const childRemediations = remediationRows.filter(
         (r) =>
-          r.studentId === student.id && (r.status === 'active' || r.status === 'in_progress')
+          r.studentId === student.id &&
+          (LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(r.status)
       );
+      const childOpenPlanPrereqBySkillId = new Map<number, string>();
+      for (const rem of childRemediations) {
+        if (rem.prerequisiteSkillId && !childOpenPlanPrereqBySkillId.has(rem.skillId)) {
+          const title = skillTitleById.get(rem.prerequisiteSkillId);
+          if (title) {
+            childOpenPlanPrereqBySkillId.set(rem.skillId, title);
+          }
+        }
+      }
       const childSubmissions = submissionRows.filter((s) => s.submission.studentId === student.id);
 
       const snapshots: ParentChildSkillSnapshotDto[] = childMastery.map(
@@ -320,7 +396,10 @@ export async function getParentPortalDashboard(params: {
             mastery.verificationStatus as ParentChildSkillSnapshotDto['verificationStatus'],
           verifiedAt: mastery.verifiedAt ? mastery.verifiedAt.toISOString() : null,
           lastPracticeAt: mastery.lastPracticeAt ? mastery.lastPracticeAt.toISOString() : null,
-          prerequisiteSkillTitle: prereqTitleBySkillId.get(skill.id) ?? null,
+          prerequisiteSkillTitle:
+            childOpenPlanPrereqBySkillId.get(skill.id) ??
+            prereqTitleBySkillId.get(skill.id) ??
+            null,
         })
       );
 
@@ -492,6 +571,7 @@ export async function getExecutiveReport(params: {
       orgEnrollments,
       orgMasteryRows,
       orgRemediationRows,
+      orgCompletedRemediationSessions,
       orgAssignmentRows,
       orgSubmissionRows,
       orgResponseRows,
@@ -539,6 +619,19 @@ export async function getExecutiveReport(params: {
           .select()
           .from(remediationPlans)
           .where(eq(remediationPlans.organizationId, params.organizationId)),
+        db
+          .select({
+            remediationPlanId: learningSessions.remediationPlanId,
+          })
+          .from(learningSessions)
+          .where(
+            and(
+              eq(learningSessions.organizationId, params.organizationId),
+              eq(learningSessions.sessionType, 'remediation'),
+              eq(learningSessions.status, 'completed'),
+              isNotNull(learningSessions.remediationPlanId)
+            )
+          ),
         db
           .select()
           .from(assignments)
@@ -618,21 +711,21 @@ export async function getExecutiveReport(params: {
       }))
     );
 
-    // 2. Mastery lookup by student+skill for remediation current score
-    const masteryByStudentSkill = new Map<string, number>();
-    for (const m of filteredMastery) {
-      masteryByStudentSkill.set(
-        `${m.mastery.studentId}:${m.mastery.skillId}`,
-        toNumber(m.mastery.masteryScore)
-      );
-    }
+    // 2. Remediation effectiveness with strict linked completed-session proof & MECE classification
+    const completedRemediationSessionPlanIds = new Set<number>(
+      orgCompletedRemediationSessions
+        .map((s) => s.remediationPlanId)
+        .filter((id): id is number => id !== null)
+    );
 
     const remediationImpact = computeRemediationEffectiveness(
       filteredRemediations.map((r) => ({
         status: r.status,
+        closureType: r.closureType,
         preScore: r.preScore !== null ? toNumber(r.preScore) : null,
         postScore: r.postScore !== null ? toNumber(r.postScore) : null,
-        currentMasteryScore: masteryByStudentSkill.get(`${r.studentId}:${r.skillId}`) ?? 0,
+        verificationScore: r.verificationScore !== null ? toNumber(r.verificationScore) : null,
+        hasCompletedRemediationSession: completedRemediationSessionPlanIds.has(r.id),
       }))
     );
 
@@ -677,7 +770,7 @@ export async function getExecutiveReport(params: {
         const activeRemediationCount = filteredRemediations.filter(
           (r) =>
             enrolledIds.has(r.studentId) &&
-            (r.status === 'active' || r.status === 'in_progress')
+            (LEGACY_OPEN_REMEDIATION_STATUSES as readonly string[]).includes(r.status)
         ).length;
 
         return {
@@ -795,3 +888,556 @@ export async function getExecutiveReport(params: {
     throw new Error('تعذّر تحميل التقرير المؤسسي والأكاديمي.', { cause: error });
   }
 }
+
+const CLOSURE_TYPE_LABELS_AR: Record<string, string> = {
+  remediation_completed: 'مكتمل بجلسة علاجية وقياس بعدي',
+  remediation_and_verified: 'مكتمل علاجًا + تحقق إتقان مستقل',
+  independent_verification_only: 'تحقق إتقان مستقل (دون جلسة علاجية)',
+  manual_teacher_completed: 'إغلاق يدوي من المعلم (مستقل عن متوسط أثر العلاج)',
+  dismissed_by_staff: 'مُلغاة من قبل المعلم/الإشراف',
+};
+
+function extractRubricScoresForPortfolio(
+  sub: typeof writingSubmissions.$inferSelect
+): Record<string, number> {
+  if (sub.teacherRubricScoresJson && Object.keys(sub.teacherRubricScoresJson).length > 0) {
+    return sub.teacherRubricScoresJson;
+  }
+  const aiObj = sub.aiRubricJson as {
+    criteria?: Array<{ key?: string; score?: number }>;
+  } | null;
+  if (aiObj && Array.isArray(aiObj.criteria)) {
+    const out: Record<string, number> = {};
+    for (const c of aiObj.criteria) {
+      if (typeof c.key === 'string' && typeof c.score === 'number') {
+        out[c.key] = c.score;
+      }
+    }
+    return out;
+  }
+  return {};
+}
+
+export async function getStudentHolisticImpactProfile(params: {
+  organizationId: number;
+  studentId: number;
+  actorUserId: number;
+  actorRole: UserRole;
+}): Promise<StudentHolisticImpactDto | null> {
+  const orgId = assertValidOrganizationId(
+    params.organizationId,
+    'ملف الأثر التربوي الشمولي للطالب'
+  );
+  const identity = await resolveStudentIdentityByProfileId({
+    organizationId: orgId,
+    studentProfileId: params.studentId,
+  });
+
+  if (!identity) {
+    return null;
+  }
+
+  // Strict server-side authorization within organization:
+  // - Governance roles (platform_super_admin, organization_admin, academic_supervisor) have full org-wide access.
+  // - Regular teacher is strictly isolated to students actively enrolled in their assigned classrooms in the same org.
+  // - Parent is limited to their linked child; student is limited to themselves.
+  const isGovernance =
+    params.actorRole === 'platform_super_admin' ||
+    params.actorRole === 'organization_admin' ||
+    params.actorRole === 'academic_supervisor';
+
+  let authorized = isGovernance;
+  if (!authorized && params.actorRole === 'parent') {
+    authorized = identity.guardianUserId === params.actorUserId;
+  } else if (!authorized && params.actorRole === 'student') {
+    authorized = identity.studentUserId === params.actorUserId;
+  } else if (!authorized && params.actorRole === 'teacher') {
+    const [teacherEnrollment] = await withDbRetry(() =>
+      db
+        .select({ id: enrollments.id })
+        .from(enrollments)
+        .innerJoin(classrooms, eq(enrollments.classroomId, classrooms.id))
+        .innerJoin(teachers, eq(classrooms.teacherId, teachers.id))
+        .where(
+          and(
+            eq(enrollments.organizationId, orgId),
+            eq(enrollments.studentId, identity.studentProfileId),
+            eq(enrollments.status, 'active'),
+            eq(classrooms.organizationId, orgId),
+            eq(teachers.organizationId, orgId),
+            eq(teachers.userId, params.actorUserId)
+          )
+        )
+        .limit(1)
+    );
+    authorized = Boolean(teacherEnrollment);
+  }
+
+  if (!authorized) {
+    return null;
+  }
+
+  const studentProfileId = identity.studentProfileId;
+  const studentUserId = identity.studentUserId;
+  const { weekKey: currentWeekKey } = computeIsoWeekKey(new Date());
+
+  const [
+    profileMetaRows,
+    orgMetaRows,
+    classroomRows,
+    orfRows,
+    writingRows,
+    planRows,
+    masteryRows,
+    sessionRows,
+    assignmentSubRows,
+    spacedRows,
+    homeLogRows,
+  ] = await Promise.all([
+    withDbRetry(() =>
+      db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, studentUserId))
+        .limit(1)
+    ),
+    withDbRetry(() =>
+      db
+        .select({ name: organizations.name })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1)
+    ),
+    withDbRetry(() =>
+      db
+        .select({ classroomName: classrooms.name })
+        .from(enrollments)
+        .innerJoin(classrooms, eq(enrollments.classroomId, classrooms.id))
+        .where(
+          and(
+            eq(enrollments.organizationId, orgId),
+            eq(enrollments.studentId, studentProfileId),
+            eq(enrollments.status, 'active')
+          )
+        )
+        .limit(1)
+    ),
+    withDbRetry(() =>
+      db
+        .select()
+        .from(oralFluencyAttempts)
+        .where(
+          and(
+            eq(oralFluencyAttempts.organizationId, params.organizationId),
+            eq(oralFluencyAttempts.studentUserId, studentUserId)
+          )
+        )
+        .orderBy(desc(oralFluencyAttempts.createdAt))
+        .limit(20)
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          submission: writingSubmissions,
+          promptTitle: writingPrompts.title,
+          genreLabelAr: writingPrompts.genreLabelAr,
+        })
+        .from(writingSubmissions)
+        .innerJoin(writingPrompts, eq(writingSubmissions.promptId, writingPrompts.id))
+        .where(
+          and(
+            eq(writingSubmissions.organizationId, params.organizationId),
+            eq(writingSubmissions.studentId, studentUserId)
+          )
+        )
+        .orderBy(asc(writingSubmissions.createdAt))
+        .limit(30)
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          plan: remediationPlans,
+          skillCode: skills.skillCode,
+          skillTitle: skills.title,
+          subjectNameAr: subjects.nameAr,
+          batchTitle: interventionBatches.batchTitle,
+          batchCreatedAt: interventionBatches.createdAt,
+        })
+        .from(remediationPlans)
+        .innerJoin(skills, eq(remediationPlans.skillId, skills.id))
+        .innerJoin(subjects, eq(skills.subjectId, subjects.id))
+        .leftJoin(
+          interventionBatches,
+          and(
+            eq(remediationPlans.interventionBatchId, interventionBatches.id),
+            eq(interventionBatches.organizationId, params.organizationId)
+          )
+        )
+        .where(
+          and(
+            eq(remediationPlans.organizationId, params.organizationId),
+            eq(remediationPlans.studentId, studentProfileId)
+          )
+        )
+        .orderBy(desc(remediationPlans.createdAt))
+        .limit(25)
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          skillId: studentSkillMastery.skillId,
+          masteryScore: studentSkillMastery.masteryScore,
+          confidenceLevel: studentSkillMastery.confidenceLevel,
+          verificationStatus: studentSkillMastery.verificationStatus,
+        })
+        .from(studentSkillMastery)
+        .where(
+          and(
+            eq(studentSkillMastery.organizationId, params.organizationId),
+            eq(studentSkillMastery.studentId, studentProfileId)
+          )
+        )
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          id: learningSessions.id,
+          skillId: learningSessions.skillId,
+          remediationPlanId: learningSessions.remediationPlanId,
+          sessionType: learningSessions.sessionType,
+          status: learningSessions.status,
+        })
+        .from(learningSessions)
+        .where(
+          and(
+            eq(learningSessions.organizationId, params.organizationId),
+            eq(learningSessions.studentId, studentProfileId)
+          )
+        )
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          assignmentId: assignments.id,
+          skillId: assignments.skillId,
+          status: assignmentSubmissions.status,
+        })
+        .from(assignmentSubmissions)
+        .innerJoin(assignments, eq(assignmentSubmissions.assignmentId, assignments.id))
+        .where(
+          and(
+            eq(assignments.organizationId, params.organizationId),
+            eq(assignmentSubmissions.studentId, studentProfileId)
+          )
+        )
+    ),
+    withDbRetry(() =>
+      db
+        .select({
+          review: spacedRepetitionReviews,
+          skillCode: skills.skillCode,
+          skillTitle: skills.title,
+        })
+        .from(spacedRepetitionReviews)
+        .innerJoin(skills, eq(spacedRepetitionReviews.skillId, skills.id))
+        .where(
+          and(
+            eq(spacedRepetitionReviews.organizationId, params.organizationId),
+            eq(spacedRepetitionReviews.studentId, studentProfileId)
+          )
+        )
+        .orderBy(asc(spacedRepetitionReviews.dueAt))
+    ),
+    withDbRetry(() =>
+      db
+        .select()
+        .from(parentHomeActivityLogs)
+        .where(
+          and(
+            eq(parentHomeActivityLogs.organizationId, params.organizationId),
+            eq(parentHomeActivityLogs.studentId, studentProfileId),
+            eq(parentHomeActivityLogs.completed, true)
+          )
+        )
+        .orderBy(desc(parentHomeActivityLogs.completedAt), desc(parentHomeActivityLogs.updatedAt))
+        .limit(30)
+    ),
+  ]);
+
+  // Resolve prerequisite skills referenced by plans (or primary required prerequisite from graph)
+  const planPrereqIds = Array.from(
+    new Set(
+      planRows
+        .map((p) => p.plan.prerequisiteSkillId)
+        .filter((id): id is number => typeof id === 'number')
+    )
+  );
+  const planSkillIds = Array.from(new Set(planRows.map((p) => p.plan.skillId)));
+
+  const [explicitPrereqRows, graphPrereqRows] = await Promise.all([
+    planPrereqIds.length > 0
+      ? withDbRetry(() =>
+          db
+            .select({ id: skills.id, skillCode: skills.skillCode, title: skills.title })
+            .from(skills)
+            .where(inArray(skills.id, planPrereqIds))
+        )
+      : Promise.resolve([]),
+    planSkillIds.length > 0
+      ? withDbRetry(() =>
+          db
+            .select({
+              skillId: skillPrerequisites.skillId,
+              prereqId: skills.id,
+              skillCode: skills.skillCode,
+              title: skills.title,
+            })
+            .from(skillPrerequisites)
+            .innerJoin(skills, eq(skillPrerequisites.prerequisiteSkillId, skills.id))
+            .where(inArray(skillPrerequisites.skillId, planSkillIds))
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const prereqById = new Map(explicitPrereqRows.map((r) => [r.id, r]));
+  const graphPrereqBySkillId = new Map<number, { id: number; skillCode: string; title: string }>();
+  for (const row of graphPrereqRows) {
+    if (!graphPrereqBySkillId.has(row.skillId)) {
+      graphPrereqBySkillId.set(row.skillId, {
+        id: row.prereqId,
+        skillCode: row.skillCode,
+        title: row.title,
+      });
+    }
+  }
+
+  // 1. Oral Fluency Summary
+  const grade = identity.gradeLevel ?? 5;
+  const recommendedGradeBand: OralFluencyGradeBand =
+    grade <= 3 ? '1-3' : grade <= 6 ? '4-6' : grade <= 9 ? '7-9' : '10-12';
+  const stageNorm = ORF_STAGE_BENCHMARKS[recommendedGradeBand];
+
+  const mappedOrfAttempts: OralFluencyAttemptDto[] = orfRows.map((row) => {
+    const status = row.benchmarkStatus as OralFluencyBenchmarkStatus;
+    return {
+      id: row.id,
+      passageCode: row.passageCode,
+      passageTitleAr: row.passageTitleAr,
+      gradeBand: row.gradeBand as OralFluencyGradeBand,
+      wordCount: row.wordCount,
+      durationSeconds: row.durationSeconds,
+      wordsCorrect: row.wordsCorrect,
+      omittedCount: row.omittedCount,
+      substitutedCount: row.substitutedCount,
+      wcpm: row.wcpm,
+      accuracyPct: row.accuracyPct,
+      benchmarkWcpm: row.benchmarkWcpm,
+      benchmarkStatus: status,
+      benchmarkLabelAr: ORF_BENCHMARK_STATUS_META[status]?.labelAr ?? row.benchmarkStatus,
+      transcriptText: row.transcriptText,
+      alignment: row.alignmentJson ?? [],
+      feedbackAr: row.feedbackAr,
+      transcriptionMode: row.transcriptionMode,
+      createdAt: row.createdAt.toISOString(),
+    };
+  });
+
+  const latestOrf = mappedOrfAttempts[0] ?? null;
+  const earliestOrf =
+    mappedOrfAttempts.length >= 2 ? mappedOrfAttempts[mappedOrfAttempts.length - 1] : null;
+  const bestWcpm =
+    mappedOrfAttempts.length > 0 ? Math.max(...mappedOrfAttempts.map((a) => a.wcpm)) : null;
+
+  // 2. Longitudinal Writing Portfolio (with first-vs-latest comparisonPair)
+  const writingInputs: WritingPortfolioSubmissionInput[] = writingRows.map((row) => {
+    const sub = row.submission;
+    const localMetrics = (sub.localMetricsJson ?? {}) as { lexicalDiversityPct?: number };
+    return {
+      id: sub.id,
+      promptTitle: row.promptTitle,
+      genreLabelAr: row.genreLabelAr,
+      draftText: sub.draftText,
+      wordCount: sub.wordCount,
+      lexicalDiversityPct: Number(localMetrics.lexicalDiversityPct ?? 0),
+      status: sub.status as 'pending_teacher_review' | 'approved' | 'needs_revision',
+      effectiveScore: sub.finalApprovedScore ?? sub.aiPreliminaryScore ?? 0,
+      criteriaScores: extractRubricScoresForPortfolio(sub),
+      teacherFeedbackAr: sub.teacherFeedbackAr ?? null,
+      createdAt: sub.createdAt.toISOString(),
+    };
+  });
+
+  const writingPortfolio = buildLongitudinalWritingPortfolio({
+    studentName: identity.fullName,
+    gradeLevel: identity.gradeLevel,
+    submissions: writingInputs,
+  });
+
+  // 3. Spaced Repetition Schedule
+  const spacedRepetitionSchedule: StudentSpacedReviewItemDto[] = spacedRows.map((r) => ({
+    id: r.review.id,
+    skillId: r.review.skillId,
+    skillCode: r.skillCode,
+    skillTitle: r.skillTitle,
+    intervalStage: r.review.intervalStage,
+    intervalDays: r.review.intervalDays,
+    dueAt: r.review.dueAt.toISOString(),
+    lastReviewedAt: r.review.lastReviewedAt?.toISOString() ?? null,
+    retentionScore: r.review.retentionScore,
+    consecutivePasses: r.review.consecutivePasses,
+    status: r.review.status,
+  }));
+  const spacedBySkillId = new Map(spacedRepetitionSchedule.map((sr) => [sr.skillId, sr]));
+
+  // 4. Parent Home Activity Logs
+  const allHomeLogs: StudentHomeActivityLogSummaryDto[] = homeLogRows.map((log) => ({
+    id: log.id,
+    weekKey: log.weekKey,
+    activityTitleAr: log.activityTitleAr,
+    targetSkillTitleAr: log.targetSkillTitleAr,
+    engagementRating: log.engagementRating ?? null,
+    parentNoteAr: log.parentNoteAr ?? null,
+    completedAt: (log.completedAt ?? log.updatedAt).toISOString(),
+  }));
+
+  // 5. Mastery lookup + Unified Individual Intervention Impact Cards
+  const masteryBySkillId = new Map(masteryRows.map((m) => [m.skillId, m]));
+
+  const interventionCards: IndividualInterventionImpactCardDto[] = planRows.map((row) => {
+    const p = row.plan;
+    const mastery = masteryBySkillId.get(p.skillId);
+    const prereq =
+      (p.prerequisiteSkillId ? prereqById.get(p.prerequisiteSkillId) : null) ??
+      graphPrereqBySkillId.get(p.skillId) ??
+      null;
+
+    const linkedSessions = sessionRows.filter(
+      (s) => s.remediationPlanId === p.id || (s.skillId === p.skillId && s.sessionType === 'remediation')
+    );
+    const completedRemediationSessionsCount = linkedSessions.filter(
+      (s) => s.status === 'completed'
+    ).length;
+
+    const relatedAssignments = assignmentSubRows.filter((a) => a.skillId === p.skillId);
+    const completedAssignmentsCount = relatedAssignments.filter(
+      (a) => a.status === 'submitted' || a.status === 'reviewed'
+    ).length;
+
+    const normalizedSkillTitle = row.skillTitle.trim();
+    const matchedLogs = allHomeLogs.filter(
+      (log) =>
+        log.targetSkillTitleAr.includes(normalizedSkillTitle) ||
+        normalizedSkillTitle.includes(log.targetSkillTitleAr.trim()) ||
+        log.targetSkillTitleAr.includes(row.subjectNameAr)
+    );
+
+    const preScore = p.preScore !== null ? toNumber(p.preScore) : null;
+    const postScore = p.postScore !== null ? toNumber(p.postScore) : null;
+    const verificationScore = p.verificationScore !== null ? toNumber(p.verificationScore) : null;
+    const remediationGain =
+      preScore !== null && postScore !== null ? Math.round((postScore - preScore) * 10) / 10 : null;
+    const verificationGain =
+      preScore !== null && verificationScore !== null
+        ? Math.round((verificationScore - preScore) * 10) / 10
+        : null;
+
+    const closureType = (p.closureType as RemediationClosureType | null) ?? null;
+    const closureLabelAr = closureType
+      ? CLOSURE_TYPE_LABELS_AR[closureType] ?? closureType
+      : p.status === 'completed'
+      ? 'مكتملة'
+      : p.status === 'dismissed'
+      ? 'مُلغاة'
+      : 'قيد التنفيذ والمتابعة';
+
+    return {
+      planId: p.id,
+      planType: p.planType as RemediationPlanType,
+      status: p.status as ReadableRemediationStatus,
+      createdAt: p.createdAt.toISOString(),
+      completedAt: p.completedAt?.toISOString() ?? null,
+      skill: {
+        id: p.skillId,
+        skillCode: row.skillCode,
+        title: row.skillTitle,
+        subjectNameAr: row.subjectNameAr,
+        currentMasteryScore: mastery ? Math.round(toNumber(mastery.masteryScore)) : null,
+        currentConfidenceLevel: mastery ? Math.round(toNumber(mastery.confidenceLevel)) : null,
+        verificationStatus: mastery?.verificationStatus ?? null,
+      },
+      prerequisiteSkill: prereq
+        ? { id: prereq.id, skillCode: prereq.skillCode, title: prereq.title }
+        : null,
+      triggerErrorType: p.triggerErrorType,
+      interventionNotes: p.interventionNotes ?? null,
+      schoolIntervention: {
+        batchId: p.interventionBatchId ?? null,
+        batchTitle: row.batchTitle ?? null,
+        batchCreatedAt: row.batchCreatedAt?.toISOString() ?? null,
+        linkedSessionsCount: linkedSessions.length,
+        completedRemediationSessionsCount,
+        relatedAssignmentsCount: relatedAssignments.length,
+        completedAssignmentsCount,
+      },
+      homeActivities: {
+        matchedCount: matchedLogs.length,
+        totalStudentCompletedCount: allHomeLogs.length,
+        recentMatchedLogs: (matchedLogs.length > 0 ? matchedLogs : allHomeLogs).slice(0, 4),
+      },
+      measurement: {
+        preScore,
+        preScoreSource: p.preScoreSource ?? null,
+        postScore,
+        remediationGain,
+        verificationScore,
+        verificationGain,
+        verifiedAt: p.verifiedAt?.toISOString() ?? null,
+        closureType,
+        closureLabelAr,
+        closureReason: p.closureReason ?? null,
+      },
+      spacedRepetition: {
+        review: spacedBySkillId.get(p.skillId) ?? null,
+        scheduleLadderDays: SPACED_REPETITION_STAGES,
+      },
+    };
+  });
+
+  return {
+    student: {
+      id: studentProfileId,
+      userId: studentUserId,
+      fullName: identity.fullName,
+      email: profileMetaRows[0]?.email ?? '',
+      gradeLevel: identity.gradeLevel,
+      classroomName: classroomRows[0]?.classroomName ?? null,
+      organizationId: orgId,
+      organizationName: orgMetaRows[0]?.name ?? '',
+      generatedAt: new Date().toISOString(),
+    },
+    oralFluency: {
+      totalAttempts: mappedOrfAttempts.length,
+      latestWcpm: latestOrf?.wcpm ?? null,
+      bestWcpm,
+      wcpmGrowthDelta:
+        latestOrf && earliestOrf ? latestOrf.wcpm - earliestOrf.wcpm : null,
+      latestAccuracyPct: latestOrf?.accuracyPct ?? null,
+      recommendedGradeBand,
+      stageLabelAr: stageNorm.labelAr,
+      stageBenchmarkWcpm: stageNorm.benchmarkWcpm,
+      benchmarkStatus: latestOrf?.benchmarkStatus ?? null,
+      benchmarkLabelAr: latestOrf?.benchmarkLabelAr ?? null,
+      disclaimerAr: ORF_BENCHMARK_DISCLAIMER_AR,
+      recentAttempts: mappedOrfAttempts.slice(0, 6),
+    },
+    writingPortfolio,
+    interventionCards,
+    spacedRepetitionSchedule,
+    homeActivitiesSummary: {
+      totalCompletedCount: allHomeLogs.length,
+      currentWeekCompletedCount: allHomeLogs.filter((l) => l.weekKey === currentWeekKey).length,
+      recentLogs: allHomeLogs.slice(0, 8),
+    },
+  };
+}
+

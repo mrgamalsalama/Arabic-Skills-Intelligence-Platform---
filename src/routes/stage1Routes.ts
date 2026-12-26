@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   extractClientIp,
   requireAuth,
+  resolveVerifiedOrgContext,
   type AuthRequest,
 } from '../middleware/auth.ts';
 import { createRateLimiter } from '../middleware/rateLimit.ts';
@@ -107,8 +108,13 @@ stage1Router.post(
     }
 
     try {
+      const orgRes = await resolveVerifiedOrgContext(req, req.body?.organizationId);
+      if (!orgRes.ok) {
+        return res.status(orgRes.status).json({ error: orgRes.error });
+      }
       const result = await submitAdaptiveDiagnosticAnswer({
         sessionId,
+        organizationId: orgRes.context.organizationId,
         studentId: req.authUser!.id,
         submittedAnswer: parsed.data.submittedAnswer,
       });
@@ -124,7 +130,6 @@ stage1Router.get(
   '/adaptive-diagnostics/history',
   requireAuth,
   async (req: AuthRequest, res) => {
-    const organizationId = parseOptionalOrgId(req.query.organizationId);
     const studentProfileIdRaw = req.query.studentProfileId
       ? Number(req.query.studentProfileId)
       : null;
@@ -137,10 +142,15 @@ stage1Router.get(
     }
 
     try {
+      const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+      if (!orgRes.ok) {
+        return res.status(orgRes.status).json({ error: orgRes.error });
+      }
+      const verifiedOrgId = orgRes.context.organizationId;
+      const actorRole = orgRes.context.role;
       let targetUserId = req.query.studentId ? Number(req.query.studentId) : req.authUser!.id;
 
       if (studentProfileIdRaw !== null) {
-        const actorRole = await resolveActorRole(req, organizationId);
         if (!STAFF_ROLES.has(actorRole)) {
           return res.status(403).json({
             error: 'لا تملك صلاحية استعراض سجل التشخيص التكيفي لطالب آخر.',
@@ -148,7 +158,7 @@ stage1Router.get(
         }
         const resolvedUserId = await resolveStudentUserIdFromProfile({
           studentProfileId: studentProfileIdRaw,
-          organizationId,
+          organizationId: verifiedOrgId,
         });
         if (!resolvedUserId) {
           return res.json({ sessions: [] });
@@ -159,7 +169,6 @@ stage1Router.get(
           return res.status(400).json({ error: 'معرّف الطالب غير صالح.' });
         }
         if (targetUserId !== req.authUser!.id) {
-          const actorRole = await resolveActorRole(req, organizationId);
           if (!STAFF_ROLES.has(actorRole)) {
             return res.status(403).json({
               error: 'لا تملك صلاحية استعراض سجل التشخيص التكيفي لطالب آخر.',
@@ -169,6 +178,7 @@ stage1Router.get(
       }
 
       const sessions = await listAdaptiveDiagnosticHistoryForStudent({
+        organizationId: verifiedOrgId,
         studentId: targetUserId,
       });
       return res.json({ sessions });
@@ -230,16 +240,18 @@ const createAudioItemSchema = z.object({
 });
 
 stage1Router.get('/audio-lab/items', requireAuth, async (req: AuthRequest, res) => {
-  const organizationId = parseOptionalOrgId(req.query.organizationId);
   const rawMode = String(req.query.mode ?? 'all');
   const mode =
     rawMode === 'dictation' || rawMode === 'listening' ? rawMode : ('all' as const);
 
   try {
-    const actorRole = await resolveActorRole(req, organizationId);
-    const isStaff = STAFF_ROLES.has(actorRole);
+    const orgRes = await resolveVerifiedOrgContext(req, req.query.organizationId);
+    if (!orgRes.ok) {
+      return res.status(orgRes.status).json({ error: orgRes.error });
+    }
+    const isStaff = STAFF_ROLES.has(orgRes.context.role);
     const items = await listAudioDictationItemsForUser({
-      organizationId,
+      organizationId: orgRes.context.organizationId,
       studentId: req.authUser!.id,
       mode,
       isStaff,

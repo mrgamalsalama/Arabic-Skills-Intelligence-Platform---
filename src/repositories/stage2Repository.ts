@@ -33,6 +33,7 @@ import {
   type WritingRubricEvaluation,
 } from '../shared/arabicWriting.ts';
 import { ensureStage2CatalogSeeded } from './stage2Seed.ts';
+import { assertValidOrganizationId } from './studentIdentity.ts';
 
 async function syncSkillMasteryEvidence(input: {
   userId: number;
@@ -112,7 +113,7 @@ async function syncSkillMasteryEvidence(input: {
         studentId: studentProfile.id,
         skillId: skillRow.id,
         masteryScore: clamped.toFixed(2),
-        confidenceLevel: '0.65',
+        confidenceLevel: (isPass ? 55 : 40).toFixed(2),
         attemptsCount: 1,
         correctCount: isPass ? 1 : 0,
         verificationStatus: clamped >= 80 ? 'candidate' : 'in_progress',
@@ -127,17 +128,16 @@ async function syncSkillMasteryEvidence(input: {
 // =============================================================================
 
 export async function listWritingPromptsForUser(input: {
-  organizationId: number | null;
+  organizationId: number;
   studentId: number;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'ورشة الكتابة');
   await ensureStage2CatalogSeeded();
 
-  const scopeFilter = input.organizationId
-    ? or(
-        isNull(writingPrompts.organizationId),
-        eq(writingPrompts.organizationId, input.organizationId)
-      )
-    : isNull(writingPrompts.organizationId);
+  const scopeFilter = or(
+    isNull(writingPrompts.organizationId),
+    eq(writingPrompts.organizationId, orgId)
+  );
 
   const prompts = await withDbRetry(() =>
     db
@@ -151,7 +151,12 @@ export async function listWritingPromptsForUser(input: {
     db
       .select()
       .from(writingSubmissions)
-      .where(eq(writingSubmissions.studentId, input.studentId))
+      .where(
+        and(
+          eq(writingSubmissions.organizationId, orgId),
+          eq(writingSubmissions.studentId, input.studentId)
+        )
+      )
       .orderBy(desc(writingSubmissions.createdAt))
       .limit(50)
   );
@@ -343,28 +348,26 @@ export async function retryAiRubricForSubmission(input: {
   submissionId: number;
   studentId: number;
   isStaff: boolean;
-  organizationId: number | null;
+  organizationId: number;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'إعادة تقييم المسودة الكتابية');
   const [sub] = await withDbRetry(() =>
     db
       .select()
       .from(writingSubmissions)
-      .where(eq(writingSubmissions.id, input.submissionId))
+      .where(
+        and(
+          eq(writingSubmissions.id, input.submissionId),
+          eq(writingSubmissions.organizationId, orgId)
+        )
+      )
       .limit(1)
   );
   if (!sub) {
-    throw new Error('المسودة الكتابية غير موجودة.');
+    throw new Error('المسودة الكتابية غير موجودة ضمن هذه المؤسسة.');
   }
   if (!input.isStaff && sub.studentId !== input.studentId) {
     throw new Error('لا تملك صلاحية إعادة تقييم هذه المسودة.');
-  }
-  if (
-    input.isStaff &&
-    input.organizationId !== null &&
-    sub.organizationId !== null &&
-    sub.organizationId !== input.organizationId
-  ) {
-    throw new Error('المسودة لا تنتمي إلى المؤسسة النشطة.');
   }
 
   const [prompt] = await withDbRetry(() =>
@@ -419,9 +422,11 @@ export async function retryAiRubricForSubmission(input: {
 }
 
 export async function listWritingSubmissionsForStudent(input: {
+  organizationId: number;
   studentId: number;
   limit?: number;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'سجل مسودات الكتابة');
   const rows = await withDbRetry(() =>
     db
       .select({
@@ -434,7 +439,12 @@ export async function listWritingSubmissionsForStudent(input: {
       .from(writingSubmissions)
       .innerJoin(writingPrompts, eq(writingSubmissions.promptId, writingPrompts.id))
       .leftJoin(users, eq(writingSubmissions.reviewedByUserId, users.id))
-      .where(eq(writingSubmissions.studentId, input.studentId))
+      .where(
+        and(
+          eq(writingSubmissions.organizationId, orgId),
+          eq(writingSubmissions.studentId, input.studentId)
+        )
+      )
       .orderBy(desc(writingSubmissions.createdAt))
       .limit(input.limit ?? 20)
   );
@@ -600,17 +610,16 @@ export async function reviewWritingSubmissionAsTeacher(input: {
 // =============================================================================
 
 export async function listReadingPassagesForUser(input: {
-  organizationId: number | null;
+  organizationId: number;
   studentId: number;
 }) {
+  const orgId = assertValidOrganizationId(input.organizationId, 'مختبر القراءة التفاعلية');
   await ensureStage2CatalogSeeded();
 
-  const scopeFilter = input.organizationId
-    ? or(
-        isNull(readingPassages.organizationId),
-        eq(readingPassages.organizationId, input.organizationId)
-      )
-    : isNull(readingPassages.organizationId);
+  const scopeFilter = or(
+    isNull(readingPassages.organizationId),
+    eq(readingPassages.organizationId, orgId)
+  );
 
   const passages = await withDbRetry(() =>
     db
@@ -624,7 +633,12 @@ export async function listReadingPassagesForUser(input: {
     db
       .select()
       .from(readingAnnotationAttempts)
-      .where(eq(readingAnnotationAttempts.studentId, input.studentId))
+      .where(
+        and(
+          eq(readingAnnotationAttempts.organizationId, orgId),
+          eq(readingAnnotationAttempts.studentId, input.studentId)
+        )
+      )
       .orderBy(desc(readingAnnotationAttempts.createdAt))
       .limit(50)
   );

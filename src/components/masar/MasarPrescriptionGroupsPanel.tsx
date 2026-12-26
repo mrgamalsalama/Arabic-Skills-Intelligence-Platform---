@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -180,8 +180,62 @@ export const MasarPrescriptionGroupsPanel: React.FC<MasarPrescriptionGroupsPanel
     });
   };
 
+  const pendingDispatchKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const currentPayloadFingerprint = useMemo(() => {
+    if (!plan || !drafts || !effectiveClassroomId) return '';
+    const groupsPayload = plan.groups
+      .filter((g) => {
+        const d = drafts[g.tier];
+        return d?.selected && g.students.length > 0 && d.skillId > 0;
+      })
+      .map((g) => {
+        const d = drafts[g.tier];
+        return {
+          tier: g.tier,
+          skillId: d.skillId,
+          studentUserIds: g.students.map((s) => s.studentUserId),
+          targetMasteryScore: d.targetMasteryScore,
+          instructions: d.instructions,
+          includeRemediation: d.includeRemediation,
+        };
+      });
+    return JSON.stringify({
+      classroomId: effectiveClassroomId,
+      dueDate: dueDate || null,
+      createRemediationPlans,
+      groups: groupsPayload,
+    });
+  }, [plan, drafts, effectiveClassroomId, dueDate, createRemediationPlans]);
+
+  // Immediately invalidate cached idempotencyKey whenever any dispatch input changes
+  useEffect(() => {
+    if (
+      pendingDispatchKeyRef.current &&
+      pendingDispatchKeyRef.current.fingerprint !== currentPayloadFingerprint
+    ) {
+      pendingDispatchKeyRef.current = null;
+    }
+  }, [currentPayloadFingerprint]);
+
   const handleDispatch = async () => {
     if (!plan || !drafts || !effectiveClassroomId || selectedSummary.groupsCount === 0) return;
+
+    // Reuse key ONLY when retrying the exact same payload after a transient network/server error
+    let idempotencyKey: string;
+    if (
+      pendingDispatchKeyRef.current &&
+      pendingDispatchKeyRef.current.fingerprint === currentPayloadFingerprint
+    ) {
+      idempotencyKey = pendingDispatchKeyRef.current.key;
+    } else {
+      idempotencyKey = crypto.randomUUID();
+      pendingDispatchKeyRef.current = {
+        fingerprint: currentPayloadFingerprint,
+        key: idempotencyKey,
+      };
+    }
+
     setDispatching(true);
     setError(null);
     setDispatchSuccess(null);
@@ -210,9 +264,12 @@ export const MasarPrescriptionGroupsPanel: React.FC<MasarPrescriptionGroupsPanel
         classroomId: effectiveClassroomId,
         dueAt: isoDueAt,
         createRemediationPlans,
+        idempotencyKey,
         groups: groupsPayload,
       });
 
+      // Rotate key immediately after a successful dispatch
+      pendingDispatchKeyRef.current = null;
       setDispatchSuccess({
         assignmentsCreated: res.result.assignmentsCreated,
         submissionsCreated: res.result.submissionsCreated,
@@ -220,6 +277,13 @@ export const MasarPrescriptionGroupsPanel: React.FC<MasarPrescriptionGroupsPanel
       });
       await loadPlan();
     } catch (err) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: unknown }).status)
+          : 0;
+      if (status >= 400 && status < 500) {
+        pendingDispatchKeyRef.current = null;
+      }
       setError(err instanceof Error ? err.message : 'تعذّر إرسال الواجبات المتمايزة.');
     } finally {
       setDispatching(false);

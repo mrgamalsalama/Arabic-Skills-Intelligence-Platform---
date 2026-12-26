@@ -15,6 +15,7 @@ import {
   type EarlyWarningRadarResponseDto,
 } from '../../lib/apiClient.ts';
 import { ALERT_SEVERITY_LABELS, ALERT_TYPE_LABELS } from '../../shared/earlyWarning.ts';
+import { formatArabicStudentsCount } from '../../shared/teacherAnalytics.ts';
 
 interface EarlyWarningRadarPanelProps {
   organizationId: number;
@@ -104,15 +105,20 @@ export function EarlyWarningRadarPanel({
           </div>
           <p className="text-xs text-slate-600 tabular-nums">
             {data ? (
-              <>
-                فحص تلقائي لـ <strong>{data.scannedStudentsCount}</strong> طالبًا · حرج:{' '}
-                <strong className="text-[#BE123C]">{summary?.criticalOpenCount ?? 0}</strong> ·
-                أولوية عالية:{' '}
-                <strong className="text-[#B45309]">{summary?.highOpenCount ?? 0}</strong> · متابعة:{' '}
-                <strong className="text-[#0369A1]">{summary?.mediumOpenCount ?? 0}</strong>
-              </>
+              data.scannedStudentsCount === 0 ? (
+                <span>لا يوجد طلاب مسكَّنون للتقييم بعد.</span>
+              ) : (
+                <>
+                  نطاق الفحص:{' '}
+                  <strong>{formatArabicStudentsCount(data.scannedStudentsCount)}</strong> · حرج:{' '}
+                  <strong className="text-[#BE123C]">{summary?.criticalOpenCount ?? 0}</strong> ·
+                  أولوية عالية:{' '}
+                  <strong className="text-[#B45309]">{summary?.highOpenCount ?? 0}</strong> · متابعة:{' '}
+                  <strong className="text-[#0369A1]">{summary?.mediumOpenCount ?? 0}</strong>
+                </>
+              )
             ) : (
-              'يرصد تكرار الأخطاء العربية، الانقطاع عن التدريب، التعثر التأسيسي، وبطء الاستجابة تلقائيًا.'
+              'يرصد تكرار الأخطاء العربية، الانقطاع، التعثر التأسيسي، بطء الاستجابة، انخفاض الطلاقة القرائية (WCPM)، تعثر معايير الكتابة، وأخطاء الإملاء الصوتي تلقائيًا.'
             )}
           </p>
         </div>
@@ -171,9 +177,15 @@ export function EarlyWarningRadarPanel({
       ) : !data || data.alerts.length === 0 ? (
         <div className="px-5 py-6 flex items-center justify-between gap-3 text-xs text-slate-600">
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-[#15803D] shrink-0" />
+            {data && data.scannedStudentsCount === 0 ? (
+              <Radar className="w-5 h-5 text-slate-400 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-[#15803D] shrink-0" />
+            )}
             <span>
-              {statusFilter === 'open'
+              {data && data.scannedStudentsCount === 0
+                ? 'لا يوجد طلاب مسكَّنون للتقييم بعد.'
+                : statusFilter === 'open'
                 ? 'لا توجد تنبيهات تعثّر حرجة مفتوحة في هذا النطاق حاليًا — مؤشرات الطلاب مستقرة.'
                 : statusFilter === 'acknowledged'
                 ? 'لا توجد تنبيهات قيد المتابعة حاليًا.'

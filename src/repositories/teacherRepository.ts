@@ -27,6 +27,16 @@ import {
   type RemediationStatus,
   type SubmissionStatus,
 } from '../shared/teacherAnalytics.ts';
+import {
+  assertValidPlanStatusClosure,
+  assertValidPlanType,
+  assertWritableRemediationStatus,
+  LEGACY_OPEN_REMEDIATION_STATUSES,
+  parseValidatedScore,
+  type RemediationClosureType,
+  type RemediationPlanType,
+} from '../shared/remediationValidation.ts';
+import { resolvePrimaryPrerequisiteSkillId } from './studentIdentity.ts';
 import type {
   AssignmentDetailDto,
   AssignmentSubmissionRowDto,
@@ -369,7 +379,7 @@ export async function getTeacherDashboard(params: {
                   and(
                     eq(remediationPlans.organizationId, organizationId),
                     inArray(remediationPlans.studentId, uniqueStudentIds),
-                    inArray(remediationPlans.status, ['active', 'in_progress'])
+                    inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
                   )
                 ),
 
@@ -859,6 +869,7 @@ export async function getTeacherStudentDetail(params: {
         skillId: plan.skillId,
         skillCode,
         skillTitle,
+        planType: (plan.planType as RemediationPlanType) ?? 'remediation',
         prerequisiteSkillId: plan.prerequisiteSkillId,
         prerequisiteSkillCode: preSkill?.skillCode ?? null,
         prerequisiteSkillTitle: preSkill?.title ?? null,
@@ -866,8 +877,16 @@ export async function getTeacherStudentDetail(params: {
         assignedByName: assignedByName ?? 'التشخيص الآلي',
         status: plan.status as RemediationStatus,
         interventionNotes: plan.interventionNotes,
-        preScore: plan.preScore ? Math.round(Number(plan.preScore)) : null,
-        postScore: plan.postScore ? Math.round(Number(plan.postScore)) : null,
+        preScore: plan.preScore !== null ? Math.round(Number(plan.preScore)) : null,
+        preScoreSource: plan.preScoreSource ?? null,
+        preScoreLockedAt: plan.preScoreLockedAt ? plan.preScoreLockedAt.toISOString() : null,
+        postScore: plan.postScore !== null ? Math.round(Number(plan.postScore)) : null,
+        verificationScore:
+          plan.verificationScore !== null ? Math.round(Number(plan.verificationScore)) : null,
+        verifiedAt: plan.verifiedAt ? plan.verifiedAt.toISOString() : null,
+        closureType: (plan.closureType as RemediationClosureType | null) ?? null,
+        closureReason: plan.closureReason ?? null,
+        interventionBatchId: plan.interventionBatchId ?? null,
         currentMasteryScore: masteryBySkill.get(plan.skillId) ?? 0,
         createdAt: plan.createdAt.toISOString(),
         completedAt: plan.completedAt ? plan.completedAt.toISOString() : null,
@@ -1567,6 +1586,7 @@ export async function listRemediationPlansForOrg(params: {
       skillId: plan.skillId,
       skillCode,
       skillTitle,
+      planType: (plan.planType as RemediationPlanType) ?? 'remediation',
       prerequisiteSkillId: plan.prerequisiteSkillId,
       prerequisiteSkillCode: preSkill?.skillCode ?? null,
       prerequisiteSkillTitle: preSkill?.title ?? null,
@@ -1576,8 +1596,16 @@ export async function listRemediationPlansForOrg(params: {
         : 'التشخيص الآلي',
       status: plan.status as RemediationStatus,
       interventionNotes: plan.interventionNotes,
-      preScore: plan.preScore ? Math.round(Number(plan.preScore)) : null,
-      postScore: plan.postScore ? Math.round(Number(plan.postScore)) : null,
+      preScore: plan.preScore !== null ? Math.round(Number(plan.preScore)) : null,
+      preScoreSource: plan.preScoreSource ?? null,
+      preScoreLockedAt: plan.preScoreLockedAt ? plan.preScoreLockedAt.toISOString() : null,
+      postScore: plan.postScore !== null ? Math.round(Number(plan.postScore)) : null,
+      verificationScore:
+        plan.verificationScore !== null ? Math.round(Number(plan.verificationScore)) : null,
+      verifiedAt: plan.verifiedAt ? plan.verifiedAt.toISOString() : null,
+      closureType: (plan.closureType as RemediationClosureType | null) ?? null,
+      closureReason: plan.closureReason ?? null,
+      interventionBatchId: plan.interventionBatchId ?? null,
       currentMasteryScore: masteryMap.get(`${plan.studentId}:${plan.skillId}`) ?? 0,
       createdAt: plan.createdAt.toISOString(),
       completedAt: plan.completedAt ? plan.completedAt.toISOString() : null,
@@ -1589,6 +1617,7 @@ export async function createManualRemediationPlan(params: {
   organizationId: number;
   studentId: number;
   skillId: number;
+  planType?: RemediationPlanType;
   prerequisiteSkillId?: number | null;
   triggerErrorType: string;
   interventionNotes?: string | null;
@@ -1597,6 +1626,7 @@ export async function createManualRemediationPlan(params: {
   ipAddress?: string | null;
 }): Promise<TeacherRemediationPlanDto> {
   const { organizationId, studentId, skillId, prerequisiteSkillId, actorUserId, actorRole } = params;
+  const validatedPlanType = assertValidPlanType(params.planType ?? 'remediation');
 
   // Verify student belongs to this organization
   const [studentRow] = await db
@@ -1655,10 +1685,15 @@ export async function createManualRemediationPlan(params: {
       throw new Error('المهارة السابقة المختارة غير موجودة.');
     }
     validPrereqId = pRow.id;
+  } else {
+    validPrereqId = await resolvePrimaryPrerequisiteSkillId(skillId);
   }
 
   const [currentMastery] = await db
-    .select({ masteryScore: studentSkillMastery.masteryScore })
+    .select({
+      masteryScore: studentSkillMastery.masteryScore,
+      attemptsCount: studentSkillMastery.attemptsCount,
+    })
     .from(studentSkillMastery)
     .where(
       and(
@@ -1669,42 +1704,78 @@ export async function createManualRemediationPlan(params: {
     )
     .limit(1);
 
-  const [inserted] = await db
+  const hasPriorAttempts = Boolean(currentMastery && currentMastery.attemptsCount > 0);
+  const validatedPreScore = hasPriorAttempts
+    ? parseValidatedScore(currentMastery!.masteryScore, 'preScore')
+    : null;
+  const now = new Date();
+
+  const insertedRows = await db
     .insert(remediationPlans)
     .values({
       organizationId,
       studentId,
       skillId,
+      planType: validatedPlanType,
       prerequisiteSkillId: validPrereqId,
       triggerErrorType: params.triggerErrorType,
       assignedByUserId: actorUserId,
       status: 'active',
       interventionNotes: params.interventionNotes?.trim() || null,
-      preScore: currentMastery ? currentMastery.masteryScore : '0',
+      preScore: validatedPreScore,
+      preScoreSource: validatedPreScore !== null ? 'prior_mastery' : 'none',
+      preScoreLockedAt: validatedPreScore !== null ? now : null,
+      closureType: null,
+      closureReason: null,
     })
+    .onConflictDoNothing()
     .returning();
 
-  await db.insert(auditLogs).values({
-    organizationId,
-    actorUserId,
-    actorRole,
-    action: 'remediation.created',
-    resourceType: 'remediation_plan',
-    resourceId: String(inserted.id),
-    metadataJson: {
-      studentId,
-      skillCode: skillRow.skillCode,
-      triggerErrorType: params.triggerErrorType,
-    },
-    ipAddress: params.ipAddress ?? null,
-  });
+  let targetPlanId: number;
+  if (insertedRows.length > 0) {
+    targetPlanId = insertedRows[0].id;
+    await db.insert(auditLogs).values({
+      organizationId,
+      actorUserId,
+      actorRole,
+      action: 'remediation.created',
+      resourceType: 'remediation_plan',
+      resourceId: String(targetPlanId),
+      metadataJson: {
+        studentId,
+        skillCode: skillRow.skillCode,
+        planType: validatedPlanType,
+        triggerErrorType: params.triggerErrorType,
+        preScore: validatedPreScore,
+      },
+      ipAddress: params.ipAddress ?? null,
+    });
+  } else {
+    const [existingOpen] = await db
+      .select({ id: remediationPlans.id })
+      .from(remediationPlans)
+      .where(
+        and(
+          eq(remediationPlans.organizationId, organizationId),
+          eq(remediationPlans.studentId, studentId),
+          eq(remediationPlans.skillId, skillId),
+          eq(remediationPlans.planType, validatedPlanType),
+          inArray(remediationPlans.status, [...LEGACY_OPEN_REMEDIATION_STATUSES])
+        )
+      )
+      .limit(1);
+    if (!existingOpen) {
+      throw new Error('تعذّر إنشاء أو استرجاع الخطة العلاجية المفتوحة.');
+    }
+    targetPlanId = existingOpen.id;
+  }
 
   const list = await listRemediationPlansForOrg({
     organizationId,
     actorUserId,
     actorRole,
   });
-  const found = list.find((p) => p.id === inserted.id);
+  const found = list.find((p) => p.id === targetPlanId);
   if (!found) {
     throw new Error('تعذّر قراءة الخطة العلاجية بعد إنشائها.');
   }
@@ -1714,8 +1785,9 @@ export async function createManualRemediationPlan(params: {
 export async function updateRemediationPlanStatus(params: {
   organizationId: number;
   planId: number;
-  status?: RemediationStatus;
+  status?: RemediationStatus | string;
   interventionNotes?: string | null;
+  closureReason?: string | null;
   actorUserId: number;
   actorRole: UserRole;
   ipAddress?: string | null;
@@ -1758,22 +1830,50 @@ export async function updateRemediationPlanStatus(params: {
   }
 
   const updates: Partial<typeof remediationPlans.$inferInsert> = {};
+  const now = new Date();
   if (params.status !== undefined) {
-    updates.status = params.status;
-    if (params.status === 'completed') {
-      const [m] = await db
-        .select({ masteryScore: studentSkillMastery.masteryScore })
-        .from(studentSkillMastery)
-        .where(
-          and(
-            eq(studentSkillMastery.organizationId, organizationId),
-            eq(studentSkillMastery.studentId, existing.studentId),
-            eq(studentSkillMastery.skillId, existing.skillId)
-          )
-        )
-        .limit(1);
-      updates.postScore = m ? m.masteryScore : existing.postScore;
-      updates.completedAt = new Date();
+    const nextStatus = assertWritableRemediationStatus(params.status);
+    updates.status = nextStatus;
+
+    if (nextStatus === 'completed') {
+      const closureType: RemediationClosureType = 'manual_teacher_completed';
+      const nextPostScore = existing.postScore ?? null;
+      const nextVerificationScore = existing.verificationScore ?? null;
+      assertValidPlanStatusClosure({
+        status: nextStatus,
+        closureType,
+        postScore: nextPostScore,
+        verificationScore: nextVerificationScore,
+      });
+      updates.closureType = closureType;
+      updates.closureReason =
+        params.closureReason?.trim() || 'إغلاق يدوي للخطة من قِبل المعلم أو المشرف.';
+      updates.completedAt = existing.completedAt ?? now;
+    } else if (nextStatus === 'dismissed') {
+      const closureType: RemediationClosureType = 'dismissed_by_staff';
+      assertValidPlanStatusClosure({
+        status: nextStatus,
+        closureType,
+        postScore: existing.postScore ?? null,
+        verificationScore: existing.verificationScore ?? null,
+      });
+      updates.closureType = closureType;
+      updates.closureReason =
+        params.closureReason?.trim() || 'تم استبعاد الخطة يدويًا من قِبل الطاقم التربوي.';
+    } else {
+      // Re-opening to active or in_progress
+      assertValidPlanStatusClosure({
+        status: nextStatus,
+        closureType: null,
+        postScore: null,
+        verificationScore: null,
+      });
+      updates.closureType = null;
+      updates.closureReason = null;
+      updates.postScore = null;
+      updates.verificationScore = null;
+      updates.completedAt = null;
+      updates.verifiedAt = null;
     }
   }
   if (params.interventionNotes !== undefined) {
@@ -1794,7 +1894,10 @@ export async function updateRemediationPlanStatus(params: {
     action: 'remediation.updated',
     resourceType: 'remediation_plan',
     resourceId: String(planId),
-    metadataJson: { status: params.status ?? existing.status },
+    metadataJson: {
+      status: updates.status ?? existing.status,
+      closureType: updates.closureType !== undefined ? updates.closureType : existing.closureType,
+    },
     ipAddress: params.ipAddress ?? null,
   });
 

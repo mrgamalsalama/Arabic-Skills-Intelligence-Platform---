@@ -155,8 +155,12 @@ test('Phase 4: Verified Mastery NEVER grants verified status from practice alone
   assert.equal(candidateMetrics.masteryScore, 100);
   assert.equal(candidateMetrics.verificationStatus, 'candidate');
   assert.equal(candidateMetrics.verifiedNow, false);
+  assert.ok(
+    candidateMetrics.confidenceLevel <= 75,
+    `Single-session practice confidenceLevel (${candidateMetrics.confidenceLevel}) must not exceed 75%`
+  );
 
-  // Passing independent verification promotes to 'verified'
+  // Passing independent verification promotes to 'verified' and boosts confidence
   const verifiedMetrics = calculateSkillMasteryMetrics({
     responses: practiceResponses,
     criteria,
@@ -165,6 +169,8 @@ test('Phase 4: Verified Mastery NEVER grants verified status from practice alone
   });
   assert.equal(verifiedMetrics.verificationStatus, 'verified');
   assert.equal(verifiedMetrics.verifiedNow, true);
+  assert.ok(verifiedMetrics.confidenceLevel > candidateMetrics.confidenceLevel);
+  assert.equal(verifiedMetrics.nextReviewDays, 3);
 });
 
 test('Phase 4: Independent Verification Session requires >= 80% score and zero hints', () => {
